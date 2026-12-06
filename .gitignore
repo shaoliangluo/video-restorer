@@ -1,0 +1,26 @@
+# Python 虚拟环境与缓存
+.venv/
+__pycache__/
+*.pyc
+
+# 本地大文件：模型权重、FFmpeg 二进制、输入输出视频、运行缓存（均在 F 盘本地生成或下载，不入库）
+models/
+bin/
+workspace/
+.cache/
+*.pth
+*.pt
+*.onnx
+*.mp4
+*.avi
+*.mkv
+*.mov
+*.part
+*.tmp
+*.log
+
+# 编辑器与系统文件
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

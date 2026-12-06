@@ -1,0 +1,17 @@
+# 本地 AI 老视频清晰化修复工具 — Python 依赖清单
+# 注意：PyTorch CUDA 版本请通过以下命令安装：
+# pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126
+
+fastapi>=0.110.0
+uvicorn[standard]>=0.29.0
+pydantic>=2.6.0
+python-multipart>=0.0.9
+opencv-python>=4.9.0
+numpy>=1.26.0
+pillow>=10.2.0
+scipy>=1.12.0
+tqdm>=4.66.0
+requests>=2.31.0
+pyyaml>=6.0.1
+filterpy>=1.4.5
+facexlib>=0.3.0

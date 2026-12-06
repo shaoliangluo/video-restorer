@@ -1,0 +1,575 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>本地 AI 老视频清晰化修复工作台</title>
+    <link rel="stylesheet" href="css/style.css" />
+    <script src="js/v3.2.8/vue.global.prod.js" type="text/javascript" charset="utf-8"></script>
+  </head>
+  <body>
+    <div id="app" class="app-shell" v-cloak>
+      <!-- 1. 顶部硬件与模型状态栏 -->
+      <header class="topbar">
+        <div class="brand-area">
+          <div class="brand-icon">AI</div>
+          <div class="brand-title">
+            <h1>本地 AI 老视频清晰化修复工具</h1>
+            <p>防黑底单人头 · 原声无损同步 · 1080P 等比防变形 · 断电帧级续跑</p>
+          </div>
+        </div>
+
+        <div class="status-pills">
+          <div class="pill" :title="sysInfo.precision_note">
+            <span class="dot" :class="sysInfo.cuda_available ? 'ok' : 'warn'"></span>
+            <span>{{ sysInfo.gpu_name }}<template v-if="sysInfo.vram_gb"> ({{ sysInfo.vram_gb }} GB)</template></span>
+          </div>
+
+          <div class="pill">
+            <span class="dot" :class="sysInfo.ffmpeg_ok ? 'ok' : 'err'"></span>
+            <span>FFmpeg {{ sysInfo.ffmpeg_ok ? '已就绪' : '未就绪' }}</span>
+          </div>
+
+          <div class="pill">
+            <span class="dot" :class="sysInfo.models_ok ? 'ok' : 'warn'"></span>
+            <span>AI 模型 {{ sysInfo.models_ok ? '全部完整就绪' : '待补全' }}</span>
+          </div>
+
+          <div class="pill" v-if="backendOnline">
+            <span>工作盘 {{ sysInfo.workspace_drive }} 剩余 {{ sysInfo.free_disk_gb }} GB</span>
+          </div>
+
+          <button class="btn btn-secondary" style="padding: 5px 10px; font-size: 12px" @click="checkSystem" :disabled="checkingSystem">
+            {{ checkingSystem ? '自检中...' : '刷新状态' }}
+          </button>
+        </div>
+      </header>
+
+      <!-- 后端离线或模型缺失一键修复提示 -->
+      <div class="alert-banner err" v-if="!backendOnline">
+        <div class="alert-banner-text">
+          <strong>未连接到本地 Python 推理服务 (127.0.0.1:8765)</strong>
+          <span>请双击项目根目录下的 <code>start_server.bat</code> 启动后端服务，启动后点击右侧「重新连接」。</span>
+        </div>
+        <button class="btn btn-primary" @click="checkSystem">重新连接</button>
+      </div>
+
+      <div class="alert-banner warn" v-else-if="!sysInfo.ffmpeg_ok || !sysInfo.models_ok">
+        <div class="alert-banner-text">
+          <strong>检测到音视频工具或 AI 模型权重尚未准备完整</strong>
+          <span>
+            缺失项：
+            <template v-if="!sysInfo.ffmpeg_ok">ffmpeg.exe / ffprobe.exe </template>
+            <template v-for="m in sysInfo.missing_models" :key="m.name">{{ m.name }}（需 {{ m.required_mb }}MB） </template>
+          </span>
+        </div>
+        <button class="btn btn-primary" @click="repairAssets" :disabled="repairingAssets">
+          {{ repairingAssets ? '正在后台下载校验中，请稍候...' : '一键自动检测并补全组件' }}
+        </button>
+      </div>
+
+      <!-- 主体双栏工作台 -->
+      <main class="workbench-grid">
+        <!-- 左栏：输入体检 + 傻瓜式参数配置 -->
+        <section>
+          <!-- 2. 输入与输出卡片 -->
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">
+                <span class="step-badge">1</span>
+                <span>选择老视频与输出位置</span>
+              </div>
+              <span class="help-tip">选定后自动生成体检方案</span>
+            </div>
+
+            <div class="field-group">
+              <div class="field-label">
+                <span>待修复老视频路径</span>
+              </div>
+              <div class="input-row">
+                <input
+                  type="text"
+                  ref="videoInput"
+                  class="text-input"
+                  v-model="videoPath"
+                  :disabled="isRunning"
+                  placeholder="点击右侧「选择视频」或直接粘贴本地视频路径，例如 D:\老录像\1998演出.mp4"
+                  @input="videoPath = $event.target.value"
+                  @change="videoPath = $event.target.value; probeSelectedVideo()"
+                  @keyup.enter="videoPath = $event.target.value; probeSelectedVideo()"
+                  @blur="videoPath = $event.target.value; probeSelectedVideo()"
+                />
+                <button class="btn btn-primary" @click="browseVideo" :disabled="isRunning || probing">
+                  选择视频...
+                </button>
+                <button class="btn btn-secondary" @click="probeSelectedVideo" :disabled="isRunning || probing || !videoPath">
+                  {{ probing ? '体检中...' : '重新体检' }}
+                </button>
+              </div>
+              <div class="field-hint" style="color: #f87171" v-if="probeError">{{ probeError }}</div>
+            </div>
+
+            <!-- 原片智能体检报告 -->
+            <div class="probe-box" v-if="probeData">
+              <div class="probe-header">
+                <strong style="font-size: 13.5px; color: #ecfdf5">原片体检报告 · {{ probeData.file_name }}</strong>
+                <span class="probe-badge">已为您匹配最佳清晰化方案</span>
+              </div>
+              <div class="probe-specs">
+                <span class="spec-chip">分辨率 {{ probeData.width }}×{{ probeData.height }}（{{ probeData.aspect_ratio }}）</span>
+                <span class="spec-chip">帧率 {{ probeData.fps }} fps</span>
+                <span class="spec-chip">时长 {{ probeData.duration_text }}（约 {{ probeData.total_frames }} 帧）</span>
+                <span class="spec-chip">{{ probeData.has_audio ? '含原片音轨 (' + (probeData.audio_codec || 'audio') + ')' : '无音轨（静音视频）' }}</span>
+                <span class="spec-chip">预计临时缓存 ~{{ probeData.recommend.estimated_temp_gb }} GB</span>
+              </div>
+              <div class="probe-summary">{{ probeData.recommend.summary_text }}</div>
+            </div>
+
+            <!-- 断点续跑发现提示 -->
+            <div class="resume-prompt" v-if="probeData && probeData.existing_task">
+              <div class="resume-title">
+                发现上次中断进度：已完成 {{ probeData.existing_task.completed_frames }} / {{ probeData.existing_task.total_frames }} 帧（{{ probeData.existing_task.percent }}%）
+              </div>
+              <div style="font-size: 12.5px; color: #fde68a">
+                系统已完整保留上次算好的高清帧，您可以直接接着上次断开的位置继续修复，无需从头重算：
+              </div>
+              <div class="resume-options">
+                <div class="choice-pill" :class="{ active: form.resume }" @click="!isRunning && (form.resume = true)">
+                  接着上次进度继续修复（推荐）
+                </div>
+                <div class="choice-pill" :class="{ active: !form.resume }" @click="!isRunning && (form.resume = false)">
+                  清空旧进度，从第 1 帧重新开始
+                </div>
+              </div>
+            </div>
+
+            <div class="field-group" style="margin-top: 15px">
+              <div class="field-label">
+                <span>修复成片保存目录</span>
+              </div>
+              <div class="input-row">
+                <input
+                  type="text"
+                  class="text-input"
+                  v-model="outputDir"
+                  :disabled="isRunning"
+                  placeholder="默认保存在原视频同级目录下的 restored_output 文件夹"
+                />
+                <button class="btn btn-secondary" @click="browseOutputFolder" :disabled="isRunning">更改目录</button>
+                <button class="btn btn-secondary" @click="openFolder(outputDir)" :disabled="!outputDir">打开文件夹</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 3. 通俗化参数设置区 -->
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">
+                <span class="step-badge">2</span>
+                <span>清晰化参数设置（零术语推荐默认）</span>
+              </div>
+              <span class="help-tip">{{ sysInfo.precision_note || '已自动匹配安全参数' }}</span>
+            </div>
+
+            <!-- 修复风格滑块 -->
+            <div class="field-group">
+              <div class="field-label">
+                <span>人脸修复风格倾向（当前：{{ Number(form.fidelity_weight).toFixed(2) }}）</span>
+                <span class="help-tip">数值越高越像本人原貌</span>
+              </div>
+              <div class="slider-wrap">
+                <input
+                  type="range"
+                  class="range-slider"
+                  min="0.50"
+                  max="1.00"
+                  step="0.05"
+                  v-model.number="form.fidelity_weight"
+                  :disabled="isRunning"
+                />
+                <div class="slider-scale">
+                  <span>0.50 更锐利重绘（适合极度模糊小脸）</span>
+                  <span>0.80 推荐平衡点</span>
+                  <span>1.00 更忠于原貌（防演出/熟人变形）</span>
+                </div>
+                <div class="preset-row">
+                  <span class="preset-chip" :class="{ active: form.fidelity_weight === 0.65 }" @click="!isRunning && (form.fidelity_weight = 0.65)">
+                    0.65 极糊老带强力重绘
+                  </span>
+                  <span class="preset-chip" :class="{ active: form.fidelity_weight === 0.8 }" @click="!isRunning && (form.fidelity_weight = 0.8)">
+                    0.80 演出/家庭录像推荐（默认）
+                  </span>
+                  <span class="preset-chip" :class="{ active: form.fidelity_weight === 0.9 }" @click="!isRunning && (form.fidelity_weight = 0.9)">
+                    0.90 高度还原神态细节
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <!-- 输出画面规格 -->
+            <div class="field-group">
+              <div class="field-label">
+                <span>输出画面规格</span>
+              </div>
+              <div class="radio-cards">
+                <div
+                  class="radio-card"
+                  :class="{ active: form.output_mode === '1080p_pad' }"
+                  @click="!isRunning && (form.output_mode = '1080p_pad')"
+                >
+                  <div class="radio-card-title">
+                    <span>标准 1080P 完整适配</span>
+                    <span class="rec-tag">默认推荐</span>
+                  </div>
+                  <div class="radio-card-desc">
+                    自动等比缩放至 1920×1080 并居中补纯黑边，4:3 老片人物、吉他乐器绝不拉伸变形。
+                  </div>
+                </div>
+
+                <div
+                  class="radio-card"
+                  :class="{ active: form.output_mode === 'native_2x' }"
+                  @click="!isRunning && (form.output_mode = 'native_2x')"
+                >
+                  <div class="radio-card-title">
+                    <span>原比例 2 倍超分直出</span>
+                  </div>
+                  <div class="radio-card-desc">
+                    不添加黑边，保持原视频长宽比例直接将宽高各放大 2 倍（总清晰度像素提升 4 倍）。
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 视频帧率设置 -->
+            <div class="field-group">
+              <div class="field-label">
+                <span>视频帧率同步策略</span>
+              </div>
+              <div class="radio-cards">
+                <div
+                  class="radio-card"
+                  :class="{ active: form.fps_mode === 'keep' }"
+                  @click="!isRunning && (form.fps_mode = 'keep')"
+                >
+                  <div class="radio-card-title">
+                    <span>跟随原片帧率<template v-if="probeData"> ({{ probeData.fps }} fps)</template></span>
+                    <span class="rec-tag">防音画错位</span>
+                  </div>
+                  <div class="radio-card-desc">
+                    保持与原片一致可确保唱歌口型、演奏手势和原片声音 100% 严丝合缝同步。
+                  </div>
+                </div>
+
+                <div
+                  class="radio-card"
+                  :class="{ active: form.fps_mode === 'custom' }"
+                  @click="!isRunning && (form.fps_mode = 'custom')"
+                >
+                  <div class="radio-card-title">
+                    <span>自定义输出帧率</span>
+                  </div>
+                  <div class="radio-card-desc" v-if="form.fps_mode !== 'custom'">
+                    仅在特殊帧率转换需求时开启，常规老视频无需修改。
+                  </div>
+                  <div v-else style="margin-top: 6px" @click.stop>
+                    <input
+                      type="number"
+                      class="text-input"
+                      style="width: 110px; padding: 5px 8px"
+                      min="10"
+                      max="60"
+                      step="0.01"
+                      v-model.number="form.target_fps"
+                      :disabled="isRunning"
+                    />
+                    <span style="font-size: 12px; color: #94a3b8; margin-left: 6px">fps</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 画质增强选项 -->
+            <div class="field-group">
+              <div class="field-label">
+                <span>画质增强方案</span>
+                <span class="help-tip">针对虚影闪烁、字幕模糊、乐器细节</span>
+              </div>
+              <div class="radio-cards">
+                <div
+                  class="radio-card"
+                  :class="{ active: form.sr_model === 'general_x4v3' }"
+                  @click="!isRunning && (form.sr_model = 'general_x4v3')"
+                >
+                  <div class="radio-card-title">
+                    <span>标准清晰化（4 倍超分）</span>
+                    <span class="rec-tag">默认推荐</span>
+                  </div>
+                  <div class="radio-card-desc">
+                    速度快，细节干净稳定。适合整首歌、整场演出长视频。
+                  </div>
+                </div>
+                <div
+                  class="radio-card"
+                  :class="{ active: form.sr_model === 'x4plus' }"
+                  @click="!isRunning && (form.sr_model = 'x4plus')"
+                >
+                  <div class="radio-card-title">
+                    <span>高质量（x4plus，很慢）</span>
+                  </div>
+                  <div class="radio-card-desc">
+                    单帧处理时间约为标准模式的 10 倍，仅建议对短片段精修使用。
+                  </div>
+                </div>
+              </div>
+
+              <div class="radio-cards" style="margin-top: 10px">
+                <div
+                  class="radio-card"
+                  :class="{ active: form.temporal_stabilize }"
+                  @click="!isRunning && (form.temporal_stabilize = !form.temporal_stabilize)"
+                >
+                  <div class="radio-card-title">
+                    <span>多帧时序稳定</span>
+                    <span class="rec-tag">{{ form.temporal_stabilize ? '已开启' : '已关闭' }}</span>
+                  </div>
+                  <div class="radio-card-desc">
+                    融合前后帧，减少人物移动时的脸部虚影、闪烁，并压低压缩噪点；琴弦、背景更稳。
+                  </div>
+                </div>
+                <div
+                  class="radio-card"
+                  :class="{ active: form.text_enhance }"
+                  @click="!isRunning && (form.text_enhance = !form.text_enhance)"
+                >
+                  <div class="radio-card-title">
+                    <span>字幕/文字增强</span>
+                    <span class="rec-tag">{{ form.text_enhance ? '已开启' : '已关闭' }}</span>
+                  </div>
+                  <div class="radio-card-desc">
+                    自动识别字幕和招牌文字，静止字幕用前后约 1 秒的画面叠加去噪后再锐化。原片里已糊掉的小字无法凭空还原。
+                  </div>
+                </div>
+              </div>
+
+              <div class="radio-cards" style="margin-top: 10px">
+                <div
+                  class="radio-card"
+                  :class="{ active: form.deblock }"
+                  @click="!isRunning && (form.deblock = !form.deblock)"
+                >
+                  <div class="radio-card-title">
+                    <span>去除压缩方块</span>
+                    <span class="rec-tag">{{ form.deblock ? '已开启' : '已关闭' }}</span>
+                  </div>
+                  <div class="radio-card-desc">
+                    超分前先抹平老视频的 8×8 马赛克格子，避免头发、墙面、暗部被 AI 放大成格子纹。标清片源推荐开启。
+                  </div>
+                </div>
+                <div
+                  class="radio-card"
+                  :class="{ active: form.remove_overlay }"
+                  @click="!isRunning && (form.remove_overlay = !form.remove_overlay)"
+                >
+                  <div class="radio-card-title">
+                    <span>去除顶部台标文字</span>
+                    <span class="rec-tag">{{ form.remove_overlay ? '已开启' : '已关闭' }}</span>
+                  </div>
+                  <div class="radio-card-desc">
+                    自动识别画面顶部位置固定的台标、出版社字样并抹掉（如左上角"湖南文艺出版社"）。底部字幕不受影响。
+                  </div>
+                </div>
+                <div class="radio-card" style="cursor: default">
+                  <div class="radio-card-title">
+                    <span>台标区域（手动，可选）</span>
+                    <span class="help-tip">留空则自动识别</span>
+                  </div>
+                  <div class="radio-card-desc">
+                    自动识别不准时，填原片像素坐标 x0,y0,x1,y1（如 24,19,122,40）。
+                    <input
+                      v-model="form.overlay_box_text"
+                      :disabled="isRunning"
+                      placeholder="x0,y0,x1,y1"
+                      style="margin-top: 6px; width: 100%; padding: 6px 8px"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 高级硬件设置（默认折叠） -->
+            <div class="adv-toggle" @click="showAdvanced = !showAdvanced">
+              <span>高级硬件与显存保护设置（默认：4GB 显存安全分块 tile={{ form.bg_tile }}）</span>
+              <span>{{ showAdvanced ? '收起 ▲' : '展开 ▼' }}</span>
+            </div>
+            <div class="adv-body" v-if="showAdvanced">
+              <div class="field-group">
+                <div class="field-label">
+                  <span>背景超分显存保护分块 (bg_tile)</span>
+                </div>
+                <select class="select-input" v-model.number="form.bg_tile" :disabled="isRunning">
+                  <option :value="128">128 — 4GB 显存安全模式（GTX 1650 强烈推荐，稳跑不崩）</option>
+                  <option :value="192">192 — 4GB~6GB 显存均衡模式</option>
+                  <option :value="256">256 — 6GB~8GB 显存提速模式</option>
+                  <option :value="400">400 — 10GB 以上大显存高速模式</option>
+                </select>
+                <div class="field-hint">
+                  分块越小显存占用越低，对最终画质几乎无影响；遇到高分辨率视频还会自动触发防爆显存降级保护。
+                </div>
+              </div>
+            </div>
+
+            <!-- 启动与停止主控按钮 -->
+            <div class="action-bar">
+              <button
+                class="btn btn-primary btn-lg"
+                @click="startTask"
+                :disabled="isRunning || startingTask || !systemReady || !videoPath"
+              >
+                <template v-if="startingTask">正在启动流水线...</template>
+                <template v-else-if="isRunning">正在清晰化修复中...</template>
+                <template v-else-if="probeData && probeData.existing_task && form.resume">
+                  继续断点修复（从第 {{ probeData.existing_task.completed_frames + 1 }} 帧接着跑）
+                </template>
+                <template v-else>开始清晰化修复</template>
+              </button>
+
+              <button
+                class="btn btn-danger btn-lg"
+                v-if="isRunning"
+                @click="stopTask"
+                :disabled="stoppingTask || task.status === 'stopping'"
+              >
+                {{ task.status === 'stopping' ? '正在保存当前帧并安全停止...' : '安全暂停（保留进度）' }}
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 右栏：实时阶段进度 + 防踩坑全图预览 + 日志终端 -->
+        <section>
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">
+                <span class="step-badge">3</span>
+                <span>实时修复监控与成片预览</span>
+              </div>
+              <span class="help-tip" v-if="task">任务 ID: {{ task.task_id }}</span>
+            </div>
+
+            <!-- 三大直观步骤条 -->
+            <div class="stepper">
+              <div class="step-item" :class="{ active: stepIndex === 1, done: stepIndex > 1 }">
+                <span class="step-num">{{ stepIndex > 1 ? '✓' : '1' }}</span>
+                <span>拆帧与抽音轨</span>
+              </div>
+              <div class="step-item" :class="{ active: stepIndex === 2, done: stepIndex > 2 }">
+                <span class="step-num">{{ stepIndex > 2 ? '✓' : '2' }}</span>
+                <span>AI 逐帧修复</span>
+              </div>
+              <div class="step-item" :class="{ active: stepIndex === 3, done: stepIndex === 4 }">
+                <span class="step-num">{{ stepIndex === 4 ? '✓' : '3' }}</span>
+                <span>1080P 合成混流</span>
+              </div>
+            </div>
+
+            <!-- 进度面板 -->
+            <div class="progress-panel">
+              <div class="progress-top">
+                <span class="stage-text">
+                  {{ task ? task.stage_label : '等待选择老视频并启动修复任务...' }}
+                </span>
+                <span class="pct-text">{{ task ? task.percent.toFixed(1) + '%' : '0.0%' }}</span>
+              </div>
+              <div class="progress-track">
+                <div class="progress-fill" :style="{ width: (task ? task.percent : 0) + '%' }"></div>
+              </div>
+              <div class="metrics-row">
+                <span>帧进度：{{ task ? task.current_frame + ' / ' + task.total_frames : '0 / 0' }}</span>
+                <span>处理速度：{{ task && task.fps_speed ? task.fps_speed + ' 帧/秒' : '--' }}</span>
+                <span>预计剩余：{{ etaFormatted }}</span>
+              </div>
+            </div>
+
+            <!-- 实时最新帧缩略图预览（防黑底单人头肉眼验证） -->
+            <div class="field-label">
+              <span>最新合成源全图预览（直读 final_results，每 10 帧自动刷新）</span>
+              <span class="help-tip" v-if="task && task.preview_frame">第 {{ task.preview_frame }} 帧</span>
+            </div>
+            <div class="preview-viewport">
+              <template v-if="activePreviewSrc">
+                <img :src="activePreviewSrc" alt="最新修复全图预览" />
+                <div class="preview-overlay-tag">
+                  {{ holdingCompareOriginal ? '【原片未修复画面】松开恢复修复图' : '【AI 修复后完整全图】背景+人物已融合' }}
+                </div>
+                <button
+                  class="compare-btn"
+                  @mousedown="holdingCompareOriginal = true"
+                  @mouseup="holdingCompareOriginal = false"
+                  @mouseleave="holdingCompareOriginal = false"
+                  @touchstart.prevent="holdingCompareOriginal = true"
+                  @touchend.prevent="holdingCompareOriginal = false"
+                >
+                  按住对比原片
+                </button>
+              </template>
+              <div class="preview-empty" v-else>
+                启动修复后，此处将实时展示 <code>final_results</code> 最新修复全图。<br />
+                您可以直观确认「舞台背景、吉他乐器、人物五官完整融合，绝无黑底单人头」。
+              </div>
+            </div>
+
+            <!-- 错误提示 -->
+            <div class="alert-banner err" style="margin-top: 14px; margin-bottom: 0" v-if="task && task.status === 'failed'">
+              <div class="alert-banner-text">
+                <strong>任务执行遇到异常</strong>
+                <span>{{ task.error_message }}（已完成帧已保留，排除问题后可直接点击继续断点修复）</span>
+              </div>
+            </div>
+
+            <!-- 暂停提示 -->
+            <div class="resume-prompt" v-if="task && task.status === 'stopped'">
+              <div class="resume-title">任务已安全暂停，进度已保存（{{ task.current_frame }} / {{ task.total_frames }} 帧）</div>
+              <div style="font-size: 12.5px; color: #fde68a">
+                随时点击左侧主按钮或下次开机后重新打开本工具，均可从下一帧无缝接着跑。
+              </div>
+            </div>
+
+            <!-- 完成横幅与快捷操作 -->
+            <div class="done-banner" v-if="task && task.status === 'completed'">
+              <strong>高清修复成片已生成并通过音画同步校验！</strong>
+              <div class="done-path">{{ task.output_file }}</div>
+              <div style="display: flex; gap: 10px; flex-wrap: wrap">
+                <button class="btn btn-success" @click="openFolder(task.output_file)">
+                  打开成片文件夹并定位视频
+                </button>
+                <button class="btn btn-secondary" @click="cleanTempFrames" :disabled="cleaningTemp">
+                  {{ cleaningTemp ? '清理中...' : '一键清理临时序列帧释放磁盘' }}
+                </button>
+              </div>
+              <div class="field-hint" style="color: #6ee7b7; margin-top: 8px" v-if="cleanMessage">
+                {{ cleanMessage }}
+              </div>
+            </div>
+
+            <!-- 可折叠实时日志框 -->
+            <div class="adv-toggle" style="margin-top: 16px" @click="showLogs = !showLogs">
+              <span>实时流水线运行日志（{{ task && task.logs ? task.logs.length : 0 }} 条）</span>
+              <span>{{ showLogs ? '折叠 ▲' : '展开 ▼' }}</span>
+            </div>
+            <div class="log-box" ref="logContainer" v-show="showLogs">
+              <template v-if="task && task.logs && task.logs.length">
+                <div class="log-line" v-for="(line, idx) in task.logs" :key="idx">{{ line }}</div>
+              </template>
+              <div class="log-line" style="color: #64748b" v-else>
+                [等待就绪] 日志输出面板已连接，启动任务后将实时滚动打印拆帧、人脸检测与合成进度...
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <script src="js/app.js"></script>
+  </body>
+</html>
