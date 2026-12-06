@@ -3,7 +3,7 @@
 __pycache__/
 *.pyc
 
-# 本地大文件：模型权重、FFmpeg 二进制、输入输出视频、运行缓存（均在 F 盘本地生成或下载，不入库）
+# 本地大文件：模型权重、FFmpeg 二进制、输入输出视频、运行缓存（安装脚本会在用户本机生成或下载，不入库）
 models/
 bin/
 workspace/
@@ -18,6 +18,9 @@ workspace/
 *.part
 *.tmp
 *.log
+
+# 早期页面原型说明，仅保留在本地
+video-restorer-user/UI设计.md
 
 # 编辑器与系统文件
 .vscode/

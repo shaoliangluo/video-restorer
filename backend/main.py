@@ -1,6 +1,6 @@
 """
 FastAPI 本地推理与调度服务入口 (main.py)
-默认监听 http://127.0.0.1:8765，开启 CORS 支持 HBuilderX 内置浏览器及本地直接打开调试，
+默认监听 http://127.0.0.1:8765，CORS 仅放行本机页面（兼容 HBuilderX 内置浏览器调试），
 同时静态托管 video-restorer-user 前端工程目录。
 """
 
@@ -15,6 +15,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -53,13 +54,18 @@ app = FastAPI(
     description="CodeFormer + RetinaFace + Real-ESRGAN 本地防踩坑老视频高清修复后端",
 )
 
+# 安全：服务只给本机页面用。
+# - CORS 只放行 localhost / 127.0.0.1 的页面（任意端口，兼容 HBuilderX 内置浏览器调试），
+#   这样用户浏览其他网站时，那些网页的脚本无法调用本机接口去读写本地文件。
+# - 校验 Host 头，防止攻击者域名解析到 127.0.0.1 的 DNS 重绑定攻击。
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
 
 @app.get("/api/system/check", response_model=SystemCheckResponse)
@@ -224,7 +230,7 @@ def api_select_video() -> dict:
     script = (
         "import tkinter as tk; from tkinter import filedialog; "
         "root = tk.Tk(); root.withdraw(); root.attributes('-topmost', True); "
-        "p = filedialog.askopenfilename(title='选择待修复的老视频文件', "
+        "p = filedialog.askopenfilename(title='选择待修复的旧录像文件', "
         "filetypes=[('视频文件', '*.mp4 *.avi *.mkv *.mov *.wmv *.flv *.mpg *.mpeg *.m4v *.ts *.vob *.rmvb'), ('所有文件', '*.*')]); "
         "print(p, end='')"
     )

@@ -1,6 +1,7 @@
-# 本地 AI 老视频清晰化修复工具 — Python 依赖清单
-# 注意：PyTorch CUDA 版本请通过以下命令安装：
-# pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126
+# 旧录像清晰化修复工具 — Python 依赖清单
+#
+# PyTorch（带 CUDA）不在本文件中，由 install.bat 按显卡自动安装；手动安装方法见 README：
+#   pip install "torch==2.9.1+cu126" "torchvision==0.24.1+cu126" --index-url https://download.pytorch.org/whl/cu126
 
 fastapi>=0.110.0
 uvicorn[standard]>=0.29.0
@@ -15,3 +16,5 @@ requests>=2.31.0
 pyyaml>=6.0.1
 filterpy>=1.4.5
 facexlib>=0.3.0
+onnxruntime>=1.17.0
+rapidocr-onnxruntime>=1.2.3

@@ -1,5 +1,5 @@
 /**
- * 本地 AI 老视频清晰化修复工作台前端逻辑 (Vue 3 普通模式，兼容 HBuilderX 直接运行与后端静态托管)
+ * 旧录像清晰化修复工作台前端逻辑 (Vue 3 普通模式，兼容 HBuilderX 直接运行与后端静态托管)
  */
 (function () {
   const DEFAULT_API_BASE =
@@ -170,7 +170,7 @@
         try {
           await this.apiFetch("/api/system/repair_assets", { method: "POST" });
           await this.checkSystem();
-          alert("FFmpeg 与全部 4 个 AI 模型权重已校验就绪！");
+          alert("FFmpeg 与全部 4 个模型权重已校验就绪！");
         } catch (err) {
           alert("自动补全失败：" + err.message);
         } finally {
@@ -182,7 +182,7 @@
         if (!this.backendOnline) {
           await this.checkSystem();
           if (!this.backendOnline) {
-            alert("本地后端服务尚未启动，请先运行项目根目录下的 start_server.bat！");
+            alert("后端服务尚未启动，请先运行项目根目录下的 start_server.bat！");
             return;
           }
         }
@@ -285,7 +285,7 @@
 
       async startTask() {
         if (!this.videoPath.trim()) {
-          alert("请先选择或粘贴待修复的老视频路径！");
+          alert("请先选择或粘贴待修复的旧录像路径！");
           return;
         }
         this.startingTask = true;

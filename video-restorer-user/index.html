@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>本地 AI 老视频清晰化修复工作台</title>
+    <title>旧录像清晰化修复工作台</title>
     <link rel="stylesheet" href="css/style.css" />
     <script src="js/v3.2.8/vue.global.prod.js" type="text/javascript" charset="utf-8"></script>
   </head>
@@ -12,9 +12,9 @@
       <!-- 1. 顶部硬件与模型状态栏 -->
       <header class="topbar">
         <div class="brand-area">
-          <div class="brand-icon">AI</div>
+          <div class="brand-icon">修</div>
           <div class="brand-title">
-            <h1>本地 AI 老视频清晰化修复工具</h1>
+            <h1>旧录像清晰化修复工具</h1>
             <p>防黑底单人头 · 原声无损同步 · 1080P 等比防变形 · 断电帧级续跑</p>
           </div>
         </div>
@@ -32,7 +32,7 @@
 
           <div class="pill">
             <span class="dot" :class="sysInfo.models_ok ? 'ok' : 'warn'"></span>
-            <span>AI 模型 {{ sysInfo.models_ok ? '全部完整就绪' : '待补全' }}</span>
+            <span>模型 {{ sysInfo.models_ok ? '全部完整就绪' : '待补全' }}</span>
           </div>
 
           <div class="pill" v-if="backendOnline">
@@ -48,7 +48,7 @@
       <!-- 后端离线或模型缺失一键修复提示 -->
       <div class="alert-banner err" v-if="!backendOnline">
         <div class="alert-banner-text">
-          <strong>未连接到本地 Python 推理服务 (127.0.0.1:8765)</strong>
+          <strong>未连接到 Python 推理服务 (127.0.0.1:8765)</strong>
           <span>请双击项目根目录下的 <code>start_server.bat</code> 启动后端服务，启动后点击右侧「重新连接」。</span>
         </div>
         <button class="btn btn-primary" @click="checkSystem">重新连接</button>
@@ -56,7 +56,7 @@
 
       <div class="alert-banner warn" v-else-if="!sysInfo.ffmpeg_ok || !sysInfo.models_ok">
         <div class="alert-banner-text">
-          <strong>检测到音视频工具或 AI 模型权重尚未准备完整</strong>
+          <strong>检测到音视频工具或模型权重尚未准备完整</strong>
           <span>
             缺失项：
             <template v-if="!sysInfo.ffmpeg_ok">ffmpeg.exe / ffprobe.exe </template>
@@ -77,14 +77,14 @@
             <div class="card-header">
               <div class="card-title">
                 <span class="step-badge">1</span>
-                <span>选择老视频与输出位置</span>
+                <span>选择旧录像与输出位置</span>
               </div>
               <span class="help-tip">选定后自动生成体检方案</span>
             </div>
 
             <div class="field-group">
               <div class="field-label">
-                <span>待修复老视频路径</span>
+                <span>待修复旧录像路径</span>
               </div>
               <div class="input-row">
                 <input
@@ -93,7 +93,7 @@
                   class="text-input"
                   v-model="videoPath"
                   :disabled="isRunning"
-                  placeholder="点击右侧「选择视频」或直接粘贴本地视频路径，例如 D:\老录像\1998演出.mp4"
+                  placeholder="点击右侧「选择视频」或直接粘贴视频路径，例如 D:\老录像\1998演出.mp4"
                   @input="videoPath = $event.target.value"
                   @change="videoPath = $event.target.value; probeSelectedVideo()"
                   @keyup.enter="videoPath = $event.target.value; probeSelectedVideo()"
@@ -270,7 +270,7 @@
                     <span>自定义输出帧率</span>
                   </div>
                   <div class="radio-card-desc" v-if="form.fps_mode !== 'custom'">
-                    仅在特殊帧率转换需求时开启，常规老视频无需修改。
+                    仅在特殊帧率转换需求时开启，常规旧录像无需修改。
                   </div>
                   <div v-else style="margin-top: 6px" @click.stop>
                     <input
@@ -363,7 +363,7 @@
                     <span class="rec-tag">{{ form.deblock ? '已开启' : '已关闭' }}</span>
                   </div>
                   <div class="radio-card-desc">
-                    超分前先抹平老视频的 8×8 马赛克格子，避免头发、墙面、暗部被 AI 放大成格子纹。标清片源推荐开启。
+                    超分前先抹平旧录像的 8×8 马赛克格子，避免头发、墙面、暗部被放大成格子纹。标清片源推荐开启。
                   </div>
                 </div>
                 <div
@@ -465,7 +465,7 @@
               </div>
               <div class="step-item" :class="{ active: stepIndex === 2, done: stepIndex > 2 }">
                 <span class="step-num">{{ stepIndex > 2 ? '✓' : '2' }}</span>
-                <span>AI 逐帧修复</span>
+                <span>逐帧修复</span>
               </div>
               <div class="step-item" :class="{ active: stepIndex === 3, done: stepIndex === 4 }">
                 <span class="step-num">{{ stepIndex === 4 ? '✓' : '3' }}</span>
@@ -477,7 +477,7 @@
             <div class="progress-panel">
               <div class="progress-top">
                 <span class="stage-text">
-                  {{ task ? task.stage_label : '等待选择老视频并启动修复任务...' }}
+                  {{ task ? task.stage_label : '等待选择旧录像并启动修复任务...' }}
                 </span>
                 <span class="pct-text">{{ task ? task.percent.toFixed(1) + '%' : '0.0%' }}</span>
               </div>
@@ -500,7 +500,7 @@
               <template v-if="activePreviewSrc">
                 <img :src="activePreviewSrc" alt="最新修复全图预览" />
                 <div class="preview-overlay-tag">
-                  {{ holdingCompareOriginal ? '【原片未修复画面】松开恢复修复图' : '【AI 修复后完整全图】背景+人物已融合' }}
+                  {{ holdingCompareOriginal ? '【原片未修复画面】松开恢复修复图' : '【修复后完整全图】背景+人物已融合' }}
                 </div>
                 <button
                   class="compare-btn"
