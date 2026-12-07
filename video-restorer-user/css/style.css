@@ -749,3 +749,115 @@ body {
   padding: 2px 0;
   word-break: break-all;
 }
+
+/* 监控提取（不脑补） */
+.forensic-note {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.1);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+}
+
+.region-picker,
+.fz-frame-inner {
+  position: relative;
+  display: block;
+  width: 100%;
+  background: #090d13;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  line-height: 0;
+}
+
+.region-picker img,
+.fz-frame-inner img {
+  width: 100%;
+  height: auto;
+  image-rendering: pixelated;
+  user-select: none;
+}
+
+.region-picker img {
+  cursor: crosshair;
+}
+
+.region-box {
+  position: absolute;
+  border: 2px solid #facc15;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6);
+  pointer-events: none;
+}
+
+.fz-frame {
+  margin-bottom: 12px;
+}
+
+.fz-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 10px;
+  max-height: 560px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.fz-card {
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 8px;
+  cursor: pointer;
+}
+
+.fz-card.active {
+  border-color: #facc15;
+}
+
+.fz-card.fz-wide {
+  grid-column: span 2;
+  cursor: default;
+}
+
+.fz-imgs {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+}
+
+.fz-imgs img {
+  height: 96px;
+  width: auto;
+  max-width: 50%;
+  object-fit: contain;
+  background: #000;
+  border-radius: 4px;
+}
+
+.fz-raw {
+  image-rendering: pixelated;
+}
+
+.fz-region-img {
+  width: 100%;
+  height: auto;
+  min-height: 80px;
+  object-fit: contain;
+  background: #000;
+  border-radius: 4px;
+}
+
+.fz-meta {
+  font-size: 12px;
+  color: #cbd5e1;
+  margin-top: 6px;
+}
+
+.fz-notes {
+  font-size: 11.5px;
+  color: #fbbf24;
+  margin-top: 3px;
+}

@@ -132,3 +132,32 @@ class OpenFolderRequest(BaseModel):
 
 class CleanWorkspaceRequest(BaseModel):
     task_id: str
+
+
+class ForensicFacesRequest(BaseModel):
+    video_path: str
+    output_dir: str | None = None
+    # 时间写 16:30、16:30.5 或秒数；end 为空表示到结尾
+    start: str = "0"
+    end: str = ""
+    sensitivity: Literal["standard", "high"] = "standard"
+    margin: float = Field(default=0.4, ge=0.1, le=1.0)
+    per_track: int = Field(default=5, ge=1, le=20)
+    max_total: int = Field(default=60, ge=1, le=300)
+    multi_frame: bool = True
+
+
+class ForensicRegionRequest(BaseModel):
+    video_path: str
+    output_dir: str | None = None
+    center: str
+    box: list[float] = Field(min_length=4, max_length=4)
+    before: float = Field(default=1.0, ge=0.0, le=10.0)
+    after: float = Field(default=1.0, ge=0.0, le=10.0)
+    follow: bool = True
+    method: Literal["mean", "median"] = "mean"
+    glare: bool = True
+
+
+class ForensicStopRequest(BaseModel):
+    job_id: str | None = None

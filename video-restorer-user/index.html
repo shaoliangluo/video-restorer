@@ -85,11 +85,12 @@
             <div class="preset-row" style="margin-bottom: 12px">
               <span class="preset-chip" :class="{ active: mediaKind === 'video' }" @click="!isRunning && setMediaKind('video')">旧视频</span>
               <span class="preset-chip" :class="{ active: mediaKind === 'photo' }" @click="!isRunning && setMediaKind('photo')">旧照片</span>
+              <span class="preset-chip" :class="{ active: mediaKind === 'forensic' }" @click="!isRunning && !forensicRunning && setMediaKind('forensic')">监控提取（不脑补）</span>
             </div>
 
             <div class="field-group">
               <div class="field-label">
-                <span>{{ mediaKind === 'photo' ? '待修复旧照片路径' : '待修复旧录像路径' }}</span>
+                <span>{{ mediaKind === 'photo' ? '待修复旧照片路径' : mediaKind === 'forensic' ? '监控录像路径（MP4 / AVI / MPG 等通用格式）' : '待修复旧录像路径' }}</span>
               </div>
               <div class="input-row">
                 <input
@@ -131,7 +132,7 @@
             </div>
 
             <!-- 断点续跑发现提示 -->
-            <div class="resume-prompt" v-if="probeData && probeData.existing_task">
+            <div class="resume-prompt" v-if="mediaKind !== 'forensic' && probeData && probeData.existing_task">
               <div class="resume-title">
                 发现上次中断进度：已完成 {{ probeData.existing_task.completed_frames }} / {{ probeData.existing_task.total_frames }} 帧（{{ probeData.existing_task.percent }}%）
               </div>
@@ -167,7 +168,7 @@
           </div>
 
           <!-- 3. 通俗化参数设置区 -->
-          <div class="card">
+          <div class="card" v-if="mediaKind !== 'forensic'">
             <div class="card-header">
               <div class="card-title">
                 <span class="step-badge">2</span>
@@ -502,11 +503,279 @@
               </button>
             </div>
           </div>
+
+          <!-- 监控提取（不脑补）设置区 -->
+          <div class="card" v-if="mediaKind === 'forensic'">
+            <div class="card-header">
+              <div class="card-title">
+                <span class="step-badge">2</span>
+                <span>监控提取设置（不调用 AI 修复）</span>
+              </div>
+              <span class="help-tip">像素全部来自原片</span>
+            </div>
+
+            <div class="forensic-note">
+              这个模式不做 AI 修脸和超分。人脸检测只用来找位置，不改像素，也不做身份比对。原片裁剪单独保存，查看图只供人眼辨认。
+              结果只能作为线索，正式辨认请交由公安机关或司法鉴定机构。
+            </div>
+
+            <div class="preset-row" style="margin: 14px 0 12px">
+              <span class="preset-chip" :class="{ active: fz.tab === 'faces' }" @click="!forensicRunning && (fz.tab = 'faces')">人脸提取</span>
+              <span class="preset-chip" :class="{ active: fz.tab === 'region' }" @click="!forensicRunning && (fz.tab = 'region')">区域多帧叠加（车牌、车尾等）</span>
+            </div>
+
+            <template v-if="fz.tab === 'faces'">
+              <div class="field-group">
+                <div class="field-label">
+                  <span>时间段</span>
+                  <span class="help-tip">写 16:30 或秒数，结束留空表示到结尾</span>
+                </div>
+                <div class="input-row">
+                  <input class="text-input" v-model="fz.start" placeholder="开始，例如 0:00" :disabled="forensicRunning" />
+                  <input class="text-input" v-model="fz.end" placeholder="结束，留空到结尾" :disabled="forensicRunning" />
+                </div>
+                <div class="field-hint">
+                  <template v-if="probeData">整段时长 {{ probeData.duration_text }}。</template>
+                  GTX 1650 上每秒约处理 16 帧，1 分钟录像约需 1.5 分钟。
+                </div>
+              </div>
+
+              <div class="field-group">
+                <div class="field-label"><span>检测灵敏度</span></div>
+                <div class="radio-cards">
+                  <div class="radio-card" :class="{ active: fz.sensitivity === 'standard' }" @click="!forensicRunning && (fz.sensitivity = 'standard')">
+                    <div class="radio-card-title"><span>标准</span><span class="rec-tag">默认</span></div>
+                    <div class="radio-card-desc">误检少。适合人脸在画面里有十几像素以上。</div>
+                  </div>
+                  <div class="radio-card" :class="{ active: fz.sensitivity === 'high' }" @click="!forensicRunning && (fz.sensitivity = 'high')">
+                    <div class="radio-card-title"><span>高灵敏</span></div>
+                    <div class="radio-card-desc">远景小脸也尽量找出来。误检会变多，车轮、招牌也可能被当成脸，需要人工看。</div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="field-group">
+                <div class="field-label">
+                  <span>裁剪外扩</span>
+                  <span class="help-tip">把发型、耳朵、衣领一起带上</span>
+                </div>
+                <div class="preset-row">
+                  <span class="preset-chip" :class="{ active: fz.margin === 0.3 }" @click="!forensicRunning && (fz.margin = 0.3)">30%</span>
+                  <span class="preset-chip" :class="{ active: fz.margin === 0.4 }" @click="!forensicRunning && (fz.margin = 0.4)">40%（默认）</span>
+                  <span class="preset-chip" :class="{ active: fz.margin === 0.5 }" @click="!forensicRunning && (fz.margin = 0.5)">50%</span>
+                </div>
+              </div>
+
+              <div class="field-group">
+                <div class="field-label">
+                  <span>每人保留张数</span>
+                  <span class="help-tip">同一个人连续出现时，只留最清楚的几张</span>
+                </div>
+                <div class="preset-row">
+                  <span class="preset-chip" :class="{ active: fz.per_track === 3 }" @click="!forensicRunning && (fz.per_track = 3)">3 张</span>
+                  <span class="preset-chip" :class="{ active: fz.per_track === 5 }" @click="!forensicRunning && (fz.per_track = 5)">5 张（默认）</span>
+                  <span class="preset-chip" :class="{ active: fz.per_track === 10 }" @click="!forensicRunning && (fz.per_track = 10)">10 张</span>
+                </div>
+                <div class="preset-row" style="margin-top: 8px">
+                  <span class="preset-chip" :class="{ active: fz.max_total === 30 }" @click="!forensicRunning && (fz.max_total = 30)">最多 30 张</span>
+                  <span class="preset-chip" :class="{ active: fz.max_total === 60 }" @click="!forensicRunning && (fz.max_total = 60)">最多 60 张（默认）</span>
+                  <span class="preset-chip" :class="{ active: fz.max_total === 150 }" @click="!forensicRunning && (fz.max_total = 150)">最多 150 张</span>
+                </div>
+              </div>
+
+              <div class="radio-cards">
+                <div class="radio-card" :class="{ active: fz.multi_frame }" @click="!forensicRunning && (fz.multi_frame = !fz.multi_frame)">
+                  <div class="radio-card-title">
+                    <span>多帧对齐平均（查看图）</span>
+                    <span class="rec-tag">{{ fz.multi_frame ? '已开启' : '已关闭' }}</span>
+                  </div>
+                  <div class="radio-card-desc">
+                    同一个人前后各 2 帧先精确对齐再平均，压低噪点。对不齐的帧自动丢掉，不会产生重影。只影响查看图，原片裁剪不受影响。
+                  </div>
+                </div>
+              </div>
+            </template>
+
+            <template v-else>
+              <div class="field-group">
+                <div class="field-label">
+                  <span>参考时间点</span>
+                  <span class="help-tip">目标最清楚、最正对镜头的那一刻</span>
+                </div>
+                <div class="input-row">
+                  <input class="text-input" v-model="fz.center" placeholder="例如 0:56.9" :disabled="forensicRunning" @keyup.enter="loadRegionFrame" />
+                  <button class="btn btn-secondary" @click="loadRegionFrame" :disabled="!videoPath || forensicRunning">载入该时刻画面</button>
+                </div>
+              </div>
+
+              <div class="field-group" v-if="fz.frameUrl">
+                <div class="field-label">
+                  <span>在画面上按住鼠标拖出要叠加的区域</span>
+                  <span class="help-tip" v-if="fz.box">{{ fz.box[0] }},{{ fz.box[1] }} - {{ fz.box[2] }},{{ fz.box[3] }}（{{ fz.box[2] - fz.box[0] }}×{{ fz.box[3] - fz.box[1] }} 像素）</span>
+                </div>
+                <div class="region-picker">
+                  <img
+                    ref="regionImg"
+                    :src="fz.frameUrl"
+                    alt="参考帧"
+                    draggable="false"
+                    @load="onRegionImgLoad"
+                    @mousedown.prevent="onRegionDown"
+                    @mousemove="onRegionMove"
+                    @mouseup="onRegionUp"
+                    @mouseleave="onRegionUp"
+                  />
+                  <div class="region-box" v-if="fz.box && fz.frameW" :style="boxStyle(fz.box, fz.frameW, fz.frameH)"></div>
+                </div>
+                <div class="input-row" style="margin-top: 8px">
+                  <input class="text-input" v-model="fz.boxText" placeholder="也可以直接填原片坐标 x0,y0,x1,y1" :disabled="forensicRunning" @change="applyBoxText" @keyup.enter="applyBoxText" />
+                </div>
+              </div>
+
+              <div class="field-group">
+                <div class="field-label"><span>叠加时间窗口</span></div>
+                <div class="preset-row">
+                  <span class="preset-chip" :class="{ active: fz.window === 0.5 }" @click="!forensicRunning && (fz.window = 0.5)">前后各 0.5 秒</span>
+                  <span class="preset-chip" :class="{ active: fz.window === 1 }" @click="!forensicRunning && (fz.window = 1)">前后各 1 秒（默认）</span>
+                  <span class="preset-chip" :class="{ active: fz.window === 2 }" @click="!forensicRunning && (fz.window = 2)">前后各 2 秒</span>
+                </div>
+              </div>
+
+              <div class="radio-cards">
+                <div class="radio-card" :class="{ active: fz.follow }" @click="!forensicRunning && (fz.follow = !fz.follow)">
+                  <div class="radio-card-title">
+                    <span>跟随移动目标</span>
+                    <span class="rec-tag">{{ fz.follow ? '已开启' : '已关闭' }}</span>
+                  </div>
+                  <div class="radio-card-desc">目标在动（车开走、人走动）时打开，逐帧找到同一块区域再对齐。目标不动时关闭更稳。</div>
+                </div>
+                <div class="radio-card" :class="{ active: fz.glare }" @click="!forensicRunning && (fz.glare = !fz.glare)">
+                  <div class="radio-card-title">
+                    <span>压高光（车灯、路灯）</span>
+                    <span class="rec-tag">{{ fz.glare ? '已开启' : '已关闭' }}</span>
+                  </div>
+                  <div class="radio-card-desc">只压暗过亮的部分，方便看清光晕边上的东西。已经过曝成纯白的地方补不回来。</div>
+                </div>
+              </div>
+
+              <div class="field-group" style="margin-top: 12px">
+                <div class="field-label"><span>叠加方式</span></div>
+                <div class="preset-row">
+                  <span class="preset-chip" :class="{ active: fz.method === 'mean' }" @click="!forensicRunning && (fz.method = 'mean')">平均（默认，降噪最多）</span>
+                  <span class="preset-chip" :class="{ active: fz.method === 'median' }" @click="!forensicRunning && (fz.method = 'median')">中值（去掉偶尔一帧的闪光、遮挡）</span>
+                </div>
+              </div>
+
+              <div class="field-hint">叠加只能压低噪点、让边缘更稳定。原片里没有的字和细节不会出现。</div>
+            </template>
+
+            <div class="action-bar">
+              <button
+                class="btn btn-primary btn-lg"
+                @click="fz.tab === 'faces' ? startForensicFaces() : startForensicRegion()"
+                :disabled="forensicRunning || fzStarting || isRunning || !backendOnline || !sysInfo.ffmpeg_ok || !videoPath || (fz.tab === 'region' && !fz.box)"
+              >
+                <template v-if="fzStarting">正在启动...</template>
+                <template v-else-if="forensicRunning">正在提取...</template>
+                <template v-else-if="fz.tab === 'faces'">开始人脸提取</template>
+                <template v-else>开始区域叠加</template>
+              </button>
+              <button class="btn btn-danger btn-lg" v-if="forensicRunning" @click="stopForensic" :disabled="fzJob.status === 'stopping'">
+                {{ fzJob.status === 'stopping' ? '正在停止...' : '停止' }}
+              </button>
+            </div>
+          </div>
         </section>
 
         <!-- 右栏：实时阶段进度 + 防踩坑全图预览 + 日志终端 -->
         <section>
-          <div class="card">
+          <!-- 监控提取进度与结果 -->
+          <div class="card" v-if="mediaKind === 'forensic'">
+            <div class="card-header">
+              <div class="card-title">
+                <span class="step-badge">3</span>
+                <span>监控提取进度与结果</span>
+              </div>
+              <span class="help-tip" v-if="fzJob && fzJob.job_id">{{ fzJob.kind === 'region' ? '区域叠加' : '人脸提取' }}</span>
+            </div>
+
+            <div class="progress-panel">
+              <div class="progress-top">
+                <span class="stage-text">{{ fzJob && fzJob.job_id ? fzJob.stage_label : '选好录像和时间段后，点击左侧开始。' }}</span>
+                <span class="pct-text">{{ fzJob && fzJob.job_id ? fzJob.percent.toFixed(1) + '%' : '0.0%' }}</span>
+              </div>
+              <div class="progress-track">
+                <div class="progress-fill" :style="{ width: (fzJob && fzJob.job_id ? fzJob.percent : 0) + '%' }"></div>
+              </div>
+              <div class="metrics-row" v-if="fzJob && fzJob.job_id">
+                <span>帧进度：{{ fzJob.current }} / {{ fzJob.total }}</span>
+                <span>已用时：{{ formatSeconds(fzJob.elapsed) }}</span>
+              </div>
+            </div>
+
+            <div class="alert-banner err" style="margin-top: 14px; margin-bottom: 0" v-if="fzJob && fzJob.status === 'failed'">
+              <div class="alert-banner-text">
+                <strong>提取失败</strong>
+                <span>{{ fzJob.error_message }}</span>
+              </div>
+            </div>
+
+            <div class="done-banner" v-if="fzJob && (fzJob.status === 'completed' || fzJob.status === 'stopped')">
+              <strong>{{ fzJob.status === 'completed' ? '提取完成' : '已停止' }}</strong>
+              <div style="font-size: 13px; margin-bottom: 6px">{{ fzJob.summary }}</div>
+              <div class="done-path">{{ fzJob.out_dir }}</div>
+              <button class="btn btn-success" @click="openFolder(fzJob.out_dir)">打开结果文件夹</button>
+            </div>
+
+            <!-- 人脸结果：点缩略图在上方看原帧位置 -->
+            <template v-if="fzJob && fzJob.kind === 'faces' && fzJob.results && fzJob.results.length">
+              <div class="field-label" style="margin-top: 16px">
+                <span>按分数排序的人脸（左：原片裁剪，右：查看图）</span>
+                <span class="help-tip">点一张看它在原帧里的位置</span>
+              </div>
+              <div class="fz-frame" v-if="fzSelected">
+                <div class="fz-frame-inner">
+                  <img :src="apiBase + fzSelected.frame_url" alt="原帧" />
+                  <div class="region-box" :style="boxStyle(fzSelected.crop_box, fzSelected.frame_size[0], fzSelected.frame_size[1])"></div>
+                </div>
+                <div class="field-hint">#{{ fzSelected.rank }} · {{ fzSelected.time }} · 帧 {{ fzSelected.frame }} · 人 {{ fzSelected.track }}（黄框为裁剪范围）</div>
+              </div>
+              <div class="fz-grid">
+                <div class="fz-card" v-for="r in fzJob.results" :key="r.rank" :class="{ active: fzSelected && fzSelected.rank === r.rank }" @click="fzSelected = r">
+                  <div class="fz-imgs">
+                    <img class="fz-raw" :src="apiBase + r.raw_url" alt="原片裁剪" />
+                    <img :src="apiBase + r.view_url" alt="查看图" />
+                  </div>
+                  <div class="fz-meta">#{{ r.rank }} {{ r.time }} · 人 {{ r.track }} · {{ r.score }} 分 · {{ r.face_px }}px</div>
+                  <div class="fz-notes" v-if="r.notes">{{ r.notes }}</div>
+                </div>
+              </div>
+            </template>
+
+            <!-- 区域叠加结果 -->
+            <template v-if="fzJob && fzJob.kind === 'region' && fzJob.results && fzJob.results.length">
+              <div class="field-label" style="margin-top: 16px"><span>区域叠加结果</span></div>
+              <div class="fz-grid">
+                <div class="fz-card fz-wide" v-for="r in fzJob.results" :key="r.file">
+                  <img class="fz-region-img" :class="{ 'fz-raw': !r.file.includes('view') && !r.file.includes('frame') }" :src="apiBase + r.url" :alt="r.label" />
+                  <div class="fz-meta">{{ r.label }}</div>
+                </div>
+              </div>
+            </template>
+
+            <div class="adv-toggle" style="margin-top: 16px" @click="showLogs = !showLogs">
+              <span>运行日志（{{ fzJob && fzJob.logs ? fzJob.logs.length : 0 }} 条）</span>
+              <span>{{ showLogs ? '折叠 ▲' : '展开 ▼' }}</span>
+            </div>
+            <div class="log-box" ref="fzLogContainer" v-show="showLogs">
+              <template v-if="fzJob && fzJob.logs && fzJob.logs.length">
+                <div class="log-line" v-for="(line, idx) in fzJob.logs" :key="idx">{{ line }}</div>
+              </template>
+              <div class="log-line" style="color: #64748b" v-else>[等待开始] 启动后这里会显示扫描进度和结果目录。</div>
+            </div>
+          </div>
+
+          <div class="card" v-if="mediaKind !== 'forensic'">
             <div class="card-header">
               <div class="card-title">
                 <span class="step-badge">3</span>

@@ -37,6 +37,9 @@ from backend.config import (
 )
 from backend.schemas import (
     CleanWorkspaceRequest,
+    ForensicFacesRequest,
+    ForensicRegionRequest,
+    ForensicStopRequest,
     OpenFolderRequest,
     SystemCheckResponse,
     TaskStartRequest,
@@ -45,6 +48,7 @@ from backend.schemas import (
     VideoProbeRequest,
     VideoProbeResponse,
 )
+from backend.services.forensic import forensic_manager, grab_frame_png, parse_time
 from backend.services.media_probe import probe_video
 from backend.services.task_manager import task_manager
 
@@ -116,6 +120,8 @@ def api_video_probe(req: VideoProbeRequest) -> VideoProbeResponse:
 
 @app.post("/api/task/start", response_model=TaskStatusResponse)
 def api_task_start(req: TaskStartRequest) -> TaskStatusResponse:
+    if forensic_manager.is_busy():
+        raise HTTPException(status_code=409, detail="监控提取任务正在运行，显卡被占用。请等它完成或先停止。")
     try:
         return task_manager.start_task(req)
     except FileNotFoundError as exc:
@@ -215,6 +221,55 @@ def api_clean_temp(req: CleanWorkspaceRequest) -> dict:
         return {"ok": True, **res}
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _forensic_call(fn, *args):
+    try:
+        return fn(*args)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/forensic/faces/start")
+def api_forensic_faces_start(req: ForensicFacesRequest) -> dict:
+    return _forensic_call(forensic_manager.start_faces, req)
+
+
+@app.post("/api/forensic/region/start")
+def api_forensic_region_start(req: ForensicRegionRequest) -> dict:
+    return _forensic_call(forensic_manager.start_region, req)
+
+
+@app.post("/api/forensic/stop")
+def api_forensic_stop(req: ForensicStopRequest) -> dict:
+    return forensic_manager.stop(req.job_id) or {"status": "idle"}
+
+
+@app.get("/api/forensic/status")
+def api_forensic_status(job_id: str | None = Query(default=None)) -> dict:
+    return forensic_manager.status(job_id) or {"status": "idle", "job_id": "", "results": [], "logs": []}
+
+
+@app.get("/api/forensic/file")
+def api_forensic_file(job_id: str = Query(...), rel: str = Query(...)) -> FileResponse:
+    path = _forensic_call(forensic_manager.resolve_file, job_id, rel)
+    return FileResponse(path=str(path), media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/forensic/frame")
+def api_forensic_frame(video_path: str = Query(...), t: str = Query(default="0")) -> Response:
+    """区域框选用：返回某个时间点的一帧原图。"""
+    cleaned = video_path.strip().strip('"').strip("'")
+    if not Path(cleaned).is_file():
+        raise HTTPException(status_code=404, detail=f"找不到文件：{cleaned}")
+    png = _forensic_call(grab_frame_png, Path(cleaned), parse_time(t, 0.0))
+    return Response(content=png, media_type="image/png", headers={"Cache-Control": "no-store"})
 
 
 @app.post("/api/system/open_folder")

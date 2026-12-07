@@ -146,6 +146,20 @@ def find_existing_task(task_id: str) -> ExistingTaskSummary | None:
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
 
 
+HIK_MAGIC = (b"4HKH", b"IMKH", b"HKMI", b"HKH4")
+
+
+def _is_hikvision(path: Path) -> bool:
+    """海康录像按文件开头标记识别，后缀被改成 .mpg 的也能认出来。"""
+    if path.suffix.lower() == ".hik":
+        return True
+    try:
+        with open(path, "rb") as handle:
+            return handle.read(4) in HIK_MAGIC
+    except OSError:
+        return False
+
+
 def probe_video(video_path_raw: str) -> VideoProbeResponse:
     """执行 ffprobe 原片体检并生成推荐修复参数。"""
     cleaned = video_path_raw.strip().strip('"').strip("'")
@@ -154,6 +168,11 @@ def probe_video(video_path_raw: str) -> VideoProbeResponse:
         raise FileNotFoundError(f"找不到文件：{cleaned}")
     if video_path.suffix.lower() in IMAGE_EXTS:
         return _probe_still(video_path)
+    if _is_hikvision(video_path):
+        raise RuntimeError(
+            "这是海康的私有录像格式，软件不能直接读取（即使后缀是 .mpg 或 .avi，文件内容也是海康格式）。"
+            "请先用海康 VSPlayer 的格式转换，把它转成 MP4 或 AVI，再放进来。"
+        )
 
     ffprobe_bin = resolve_binary(FFPROBE_EXE, "ffprobe")
     if not ffprobe_bin:
