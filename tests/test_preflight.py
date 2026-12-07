@@ -55,6 +55,31 @@ def test_missing_tools_and_models_block_start():
     assert "缺少模型" in text
 
 
+def test_fill_only_can_start_without_face_models():
+    plan = resolve(
+        _media(),
+        from_specs("GTX 1650", 4096, 100, 8000, 4000),
+        Choices(fill="lift", upscale_mode="none"),
+    )
+    checks = inspect(
+        _media(),
+        plan,
+        output_dir="D:/out",
+        input_ok=True,
+        ffmpeg_ok=True,
+        ffprobe_ok=True,
+        free_bytes=10**12,
+        models_message="缺少模型",
+        models_ok=False,
+        codeformer_ok=False,
+        resume_done=0,
+        resume_total=0,
+        minterpolate_ok=True,
+    )
+    assert not any(item.level == "block" for item in checks)
+    assert any("不修脸" in item.text for item in checks)
+
+
 def test_low_disk_blocks():
     need = estimate_bytes(640, 480, 100, 2)
     checks = inspect(

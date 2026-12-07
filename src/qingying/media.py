@@ -151,7 +151,7 @@ def ffmpeg_filter_names() -> set[str] | None:
         return None
     text = proc.stdout or ""
     found = set()
-    for name in ("bwdif", "yadif", "hqdn3d", "deblock", "minterpolate", "scale", "pad"):
+    for name in ("bwdif", "yadif", "hqdn3d", "deblock", "curves", "minterpolate", "scale", "pad"):
         if re.search(rf"\b{name}\b", text):
             found.add(name)
     _FILTER_CACHE = found

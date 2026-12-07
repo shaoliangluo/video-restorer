@@ -21,6 +21,8 @@ _DEBLOCK = {
     "standard": "deblock=filter=weak:block=8",
     "strong": "deblock=filter=strong:block=8",
 }
+# 只抬暗部，高光接近原值。每一帧同一条曲线，不重画人物。
+FILL_CURVE = "curves=all='0/0 0.06/0.18 0.16/0.36 0.32/0.50 0.55/0.68 0.78/0.84 1/1'"
 
 
 @dataclass(frozen=True)
@@ -49,6 +51,7 @@ def build_preprocess(
     do_deinterlace: bool,
     cleanup: str,
     available: set[str] | None = None,
+    fill: str = "off",
 ) -> Preprocess:
     filters: list[str] = []
     missing: list[str] = []
@@ -58,17 +61,43 @@ def build_preprocess(
             filters.append(chosen)
         else:
             missing.append("deinterlace")
-    if cleanup != "off":
-        table = _PHOTO_DENOISE if kind == "photo" else _VIDEO_DENOISE
-        if available is not None and "hqdn3d" not in available:
-            missing.append("hqdn3d")
-        else:
-            filters.append(table[cleanup])
-        if available is not None and "deblock" not in available:
-            missing.append("deblock")
-        else:
-            filters.append(_DEBLOCK[cleanup])
+    if fill in {"lift", "lift_face"}:
+        _append_fill(kind, cleanup, available, filters, missing)
+    elif cleanup != "off":
+        _append_cleanup(kind, cleanup, available, filters, missing)
     return Preprocess(tuple(filters), tuple(missing))
+
+
+def _append_cleanup(kind: str, cleanup: str, available: set[str] | None, filters: list[str], missing: list[str]) -> None:
+    table = _PHOTO_DENOISE if kind == "photo" else _VIDEO_DENOISE
+    if available is not None and "hqdn3d" not in available:
+        missing.append("hqdn3d")
+    else:
+        filters.append(table[cleanup])
+    _append_deblock(cleanup, available, filters, missing)
+
+
+def _append_fill(kind: str, cleanup: str, available: set[str] | None, filters: list[str], missing: list[str]) -> None:
+    light = _PHOTO_DENOISE["light"] if kind == "photo" else _VIDEO_DENOISE["light"]
+    if available is not None and "hqdn3d" not in available:
+        missing.append("hqdn3d")
+    else:
+        filters.append(light)
+    if available is not None and "curves" not in available:
+        missing.append("curves")
+    else:
+        filters.append(FILL_CURVE)
+    if available is None or "hqdn3d" in available:
+        filters.append(light)
+    if cleanup != "off":
+        _append_deblock(cleanup, available, filters, missing)
+
+
+def _append_deblock(cleanup: str, available: set[str] | None, filters: list[str], missing: list[str]) -> None:
+    if available is not None and "deblock" not in available:
+        missing.append("deblock")
+    else:
+        filters.append(_DEBLOCK[cleanup])
 
 
 def _deinterlace_filter(available: set[str] | None) -> str | None:

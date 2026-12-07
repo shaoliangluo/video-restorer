@@ -109,6 +109,29 @@ def test_photo_plan_has_no_fps_and_uses_lighter_denoise():
     assert "声音" not in text
 
 
+def test_night_fill_skips_face_restore_and_changes_signature():
+    plain = resolve(_video(), _gpu(), Choices())
+    lifted = resolve(_video(), _gpu(), Choices(fill="lift", upscale_mode="none"))
+    text = "\n".join(lifted.steps)
+    assert text.index("先清理") < text.index("补光") < text.index("不修脸")
+    assert "修复人脸" not in text
+    assert "人物轮廓保持原样" in text
+    assert lifted.restore_faces is False
+    assert lifted.needs_model is False
+    assert lifted.fill == "lift"
+    assert lifted.signature != plain.signature
+    assert any("纯黑" in note for note in lifted.notes)
+
+
+def test_fill_then_face_still_restores_after_the_curve():
+    plan = resolve(_video(), _gpu(), Choices(fill="lift_face"))
+    text = "\n".join(plan.steps)
+    assert text.index("补光") < text.index("修复人脸") < text.index("再放大")
+    assert plan.restore_faces is True
+    assert plan.needs_model is True
+    assert any(item.startswith("curves=") for item in plan.preprocess)
+
+
 def test_unknown_scan_warns_instead_of_deinterlacing():
     plan = resolve(_video(interlaced=None), _gpu(), Choices())
     assert plan.deinterlace is False

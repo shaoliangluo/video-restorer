@@ -15,12 +15,16 @@ class Choices:
     upscale_mode: str = "recommend"
     output_mode: str = "keep"
     fidelity: int = 75
+    fill: str = "off"
 
 
 @dataclass(frozen=True)
 class Plan:
     kind: str
     cleanup: str
+    fill: str
+    restore_faces: bool
+    needs_model: bool
     deinterlace: bool
     preprocess: tuple[str, ...]
     missing_filters: tuple[str, ...]
@@ -52,6 +56,16 @@ def fidelity_text(slider: int, kind: str) -> str:
     if weight <= 0.45:
         return "偏锐化增强。细节更明显，过度时脸会发假、看着累。"
     return "介于自然和锐化之间。老片子更适合把圆点留在偏自然一侧。"
+
+
+def fill_help(mode: str, kind: str) -> str:
+    if mode == "lift":
+        if kind == "photo":
+            return "只抬暗部，不修脸。照片没有相邻帧，降噪只用画面本身。纯黑的地方补不出五官，人物也不会被改形。"
+        return "只抬暗部，不修脸。适合夜里只能看到轮廓的录像。纯黑的地方补不出五官，人物形状保持原样。"
+    if mode == "lift_face":
+        return "先补光。五官已经能看清时，再按修脸滑杆处理。轮廓仍然糊成一团时，脸可能被改形，请改回「只补光，不修脸」。"
+    return "关闭。白天的老录像、演出和旧照片保持原来的顺序：清理，修脸，放大。"
 
 
 def cleanup_help(kind: str, level: str) -> str:
@@ -91,7 +105,8 @@ def resolve(
     available: set[str] | None = None,
 ) -> Plan:
     do_deint = should_deinterlace(choices.deinterlace, media.interlaced, media.kind)
-    prep = build_preprocess(media.kind, do_deint, choices.cleanup, available)
+    fill = choices.fill if choices.fill in {"lift", "lift_face"} else "off"
+    prep = build_preprocess(media.kind, do_deint, choices.cleanup, available, fill)
     weight = fidelity_w(choices.fidelity)
     label = "偏自然还原" if weight >= 0.62 else "偏锐化增强" if weight <= 0.45 else "介于自然和锐化之间"
     upscale = 1 if choices.upscale_mode == "none" else recommend_upscale(media)
@@ -107,12 +122,15 @@ def resolve(
         framerate = media.fps_expr or "25"
     else:
         framerate = "1"
-    steps = _steps(media, choices, do_deint, weight, label, upscale, output_mode)
-    notes = _notes(media, hardware, choices, do_deint, upscale, output_mode, prep.missing)
+    restore_faces = fill != "lift"
+    needs_model = restore_faces or upscale > 1
+    steps = _steps(media, choices, do_deint, weight, label, upscale, output_mode, fill, restore_faces)
+    notes = _notes(media, hardware, choices, do_deint, upscale, output_mode, prep.missing, fill)
     signature = "|".join(
         [
             media.kind,
             choices.cleanup,
+            fill,
             "1" if do_deint else "0",
             f"{weight:.2f}",
             str(upscale),
@@ -124,6 +142,9 @@ def resolve(
     return Plan(
         kind=media.kind,
         cleanup=choices.cleanup,
+        fill=fill,
+        restore_faces=restore_faces,
+        needs_model=needs_model,
         deinterlace=do_deint,
         preprocess=prep.filters,
         missing_filters=prep.missing,
@@ -167,32 +188,47 @@ def headline(media: MediaInfo, count: int = 1) -> str:
     )
 
 
-def _steps(media, choices, do_deint, weight, label, upscale, output_mode) -> list[str]:
-    steps = [_clean_step(media, choices.cleanup, do_deint)]
+def _steps(media, choices, do_deint, weight, label, upscale, output_mode, fill, restore_faces) -> list[str]:
+    steps = [_clean_step(media, choices.cleanup, do_deint, fill != "off")]
+    if fill != "off":
+        steps.append(
+            "补光：用固定亮度曲线只抬暗部，路灯和窗户这类高光保持不动。"
+            "每一帧用同一条曲线，人物不会被重画，也不会一帧一个样。"
+        )
+        steps.append("补光后再按「轻微」降一次噪，压掉提亮带出来的颗粒。")
     if media.kind == "video":
         if media.has_audio:
-            steps.append("抽出音轨，合成时原样接回。清理和补帧都不改时长，声音才能继续对齐。")
+            steps.append("抽出音轨，合成时原样接回。清理和补光都不改时长，声音才能继续对齐。")
         else:
             steps.append("原片没有音轨，成品也没有声音。")
-    steps.append(
-        f"在清理后的 {media.width}×{media.height} 上修复人脸，风格{label}"
-        f"（保真 {weight:.2f}，越高越贴近原片）。"
-    )
-    if upscale > 1:
-        out_w, out_h = media.width * upscale, media.height * upscale
+    if restore_faces:
+        where = "补光之后的" if fill != "off" else "清理后的"
         steps.append(
-            f"再放大 {upscale} 倍，大约到 {out_w}×{out_h}。"
-            "这一步放在清理和修脸之后，避免把噪点当成细节一起加强。"
+            f"在{where} {media.width}×{media.height} 上修复人脸，风格{label}"
+            f"（保真 {weight:.2f}，越高越贴近原片）。"
         )
     else:
+        steps.append("不修脸。夜间只能看到轮廓时，修脸模型会凭空画出五官，人物就会变形。")
+    if upscale > 1:
+        out_w, out_h = media.width * upscale, media.height * upscale
+        if restore_faces:
+            extra = "这一步放在清理和修脸之后，避免把噪点当成细节一起加强。"
+            if fill != "off":
+                extra = "这一步放在补光和修脸之后。放大不会补出纯黑里没有的五官。"
+        else:
+            extra = "放大的是补光后的画面，不会凭空补出五官。"
+        steps.append(f"再放大 {upscale} 倍，大约到 {out_w}×{out_h}。{extra}")
+    elif restore_faces:
         steps.append("不放大。背景保持清理后的样子，只重绘人脸。")
+    else:
+        steps.append("不放大。成品就是补光并清理后的画面，人物轮廓保持原样。")
     steps.append(_finish_step(media, choices.fps_mode, output_mode, upscale))
     return steps
 
 
-def _clean_step(media: MediaInfo, cleanup: str, do_deint: bool) -> str:
+def _clean_step(media: MediaInfo, cleanup: str, do_deint: bool, filling: bool) -> str:
     names = {"off": "关闭", "light": "轻微", "standard": "标准", "strong": "偏强"}
-    if cleanup == "off" and not do_deint:
+    if cleanup == "off" and not do_deint and not filling:
         if media.kind == "photo":
             return "不做清理，直接进入修脸。颗粒和方块可能会被当成细节一起加强。"
         return "不做清理，直接拆帧。雪花、方块或梳齿纹可能会被当成细节一起加强。"
@@ -206,7 +242,13 @@ def _clean_step(media: MediaInfo, cleanup: str, do_deint: bool) -> str:
             parts.append("没有确认隔行，不去隔行。")
     else:
         parts.append("这是静止照片，不去隔行。")
-    if cleanup == "off":
+    if filling:
+        parts.append("补光前先按「轻微」降一次噪，避免提亮后把雪花当成轮廓。")
+        if cleanup == "off":
+            parts.append("不去方块。")
+        else:
+            parts.append(f"去方块按「{names[cleanup]}」。补光时不再使用更重的降噪，免得把暗部轮廓抹掉。")
+    elif cleanup == "off":
         parts.append("不去噪、不去方块。")
     else:
         parts.append(f"再按「{names[cleanup]}」去掉会被误认成细节的噪点和压缩方块。")
@@ -244,9 +286,17 @@ def _bars(width: int, height: int) -> str:
     return "左右补黑边，人物不会被拉宽"
 
 
-def _notes(media, hardware, choices, do_deint, upscale, output_mode, missing) -> list[str]:
+def _notes(media, hardware, choices, do_deint, upscale, output_mode, missing, fill) -> list[str]:
     notes = [hardware.summary]
-    if choices.cleanup == "strong":
+    if fill != "off":
+        notes.append("暗部如果已经是纯黑，补光只能把身体轮廓提亮，五官补不回来。")
+    if fill == "lift" and upscale > 1:
+        notes.append("放大不会把纯黑的轮廓变成看得清的脸。若只想看清身形，可以改成不放大。")
+    if fill == "lift_face":
+        notes.append("补光后仍修脸。轮廓里还看不清五官时，脸可能被改形。看不清就改成「只补光，不修脸」。")
+    if choices.cleanup == "strong" and fill != "off":
+        notes.append("补光时降噪固定为轻微。去方块仍按「偏强」，细线条可能变软。")
+    elif choices.cleanup == "strong":
         if media.kind == "photo":
             notes.append("偏强会把纸纹和五官细节一起抹软。")
         else:
@@ -274,8 +324,10 @@ def _notes(media, hardware, choices, do_deint, upscale, output_mode, missing) ->
         notes.append("没有做 AI 放大。放进 1080P 只是把画面放进画布并补黑边，清晰度不会因此提高。")
     if "deinterlace" in missing:
         notes.append("当前 FFmpeg 没有去隔行滤镜，梳齿纹还会留在画面里。")
+    if "curves" in missing and fill != "off":
+        notes.append("当前 FFmpeg 没有亮度曲线，无法补光。")
     if "deblock" in missing and choices.cleanup != "off":
         notes.append("当前 FFmpeg 没有去方块滤镜，仍会去噪。")
-    if "hqdn3d" in missing and choices.cleanup != "off":
+    if "hqdn3d" in missing and (choices.cleanup != "off" or fill != "off"):
         notes.append("当前 FFmpeg 没有去噪滤镜。")
     return notes

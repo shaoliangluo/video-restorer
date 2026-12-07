@@ -58,10 +58,6 @@ class Pipeline:
     def run(self) -> None:
         try:
             self.output_dir.mkdir(parents=True, exist_ok=True)
-            self._emit_log("正在检查修脸和放大所需的环境。")
-            ok, message = engine_status(self.engine)
-            if not ok:
-                raise RuntimeError(message)
             self._check_stop()
             if self.kind == "photo":
                 self._run_photos()
@@ -79,6 +75,7 @@ class Pipeline:
         available = ffmpeg_filter_names()
         plan = resolve(media, self.hardware, self.choices, available)
         self._guard_plan(plan)
+        self._ensure_engine(plan.needs_model)
         signature = plan.signature + "|" + _file_token(source)
         state = prepare_job_dir(self.work, signature, self.restart)
         if state == "reset":
@@ -93,8 +90,15 @@ class Pipeline:
         self._stage_begin("audio", "抽音轨")
         audio = self._extract_audio(source, media.has_audio)
         self._check_stop()
-        self._stage_begin("restore", "修脸并放大" if plan.upscale > 1 else "修脸")
-        self._restore(frames, restored, plan)
+        if plan.needs_model:
+            self._stage_begin("restore", _restore_label(plan.restore_faces, plan.upscale))
+            self._restore(frames, restored, plan)
+        else:
+            self._stage_begin("restore", "跳过修脸")
+            self._emit_log("只补光和清理，不载入修脸模型，人物轮廓保持原样。")
+            count = len(list(frames.glob("*.jpg")))
+            self._emit_progress("restore", count, count)
+            restored = frames
         self._check_stop()
         self._stage_begin("mux", "合成混流")
         output = unique_path(self.output_dir / f"{Path(source).stem}_清影.mp4")
@@ -118,11 +122,15 @@ class Pipeline:
         manifest = []
         self._stage_begin("clean", "清理照片")
         total = len(self.sources)
+        engine_ready = False
         for index, source in enumerate(self.sources):
             self._check_stop()
             media = probe(source, "photo", self.engine.ffprobe)
             plan = resolve(media, self.hardware, self.choices, available)
             self._guard_plan(plan)
+            if plan.needs_model and not engine_ready:
+                self._ensure_engine(True)
+                engine_ready = True
             name = f"{index:06d}.png"
             target = frames / name
             if not target.exists() or state in {"restart", "reset"}:
@@ -134,13 +142,31 @@ class Pipeline:
             manifest.append({"frame": name, "stem": Path(source).stem, "vf": plan.output_vf, "upscale": plan.upscale, "plan": _plan_dump(plan)})
             self._emit_progress("clean", index + 1, total)
         (self.work / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
-        self._stage_begin("restore", "修脸并放大")
+        any_model = any(item["plan"]["needs_model"] for item in manifest)
+        any_face = any(item["plan"]["restore_faces"] for item in manifest)
+        any_scale = any(item["upscale"] > 1 for item in manifest)
+        if not any_model:
+            self._stage_begin("restore", "跳过修脸")
+            self._emit_log("这批照片只做清理和补光，不修脸，也不放大。")
+        else:
+            self._stage_begin("restore", _restore_label(any_face, 2 if any_scale else 1))
         # 同一批用第一张的模型参数载入一次；每张的放大倍数若不同，按各自计划分批跑。
         groups: dict[tuple, list[dict]] = {}
-        for item in manifest:
-            key = (item["upscale"], item["plan"]["fidelity_w"], item["plan"]["tile"], item["plan"]["detector"])
-            groups.setdefault(key, []).append(item)
         restored.mkdir(parents=True, exist_ok=True)
+        for item in manifest:
+            if not item["plan"]["needs_model"]:
+                dest = restored / item["frame"]
+                if not (state == "resume" and dest.is_file() and dest.stat().st_size > 0):
+                    shutil.copyfile(frames / item["frame"], dest)
+                continue
+            key = (
+                item["upscale"],
+                item["plan"]["fidelity_w"],
+                item["plan"]["tile"],
+                item["plan"]["detector"],
+                item["plan"]["restore_faces"],
+            )
+            groups.setdefault(key, []).append(item)
         done_groups = 0
         for _key, items in groups.items():
             pending = []
@@ -244,10 +270,14 @@ class Pipeline:
             "model_dir": self.engine.model_dir,
         }
         job_path = self.work / "worker_job.json"
+        job["restore_faces"] = plan.get("restore_faces", True)
         job_path.write_text(json.dumps(job, ensure_ascii=False), encoding="utf-8")
         worker = Path(__file__).with_name("worker.py")
         command = [self.engine.python, "-u", str(worker), str(job_path)]
-        self._emit_log("第一次修脸可能要下载人脸检测模型，请保持联网。")
+        if job["restore_faces"]:
+            self._emit_log("第一次修脸可能要下载人脸检测模型，请保持联网。")
+        else:
+            self._emit_log("不修脸，只放大补光后的画面。")
         self._run_worker(command, frames, restored)
 
     def _mux(self, restored: Path, audio: Path | None, plan, output: Path, media) -> None:
@@ -378,8 +408,18 @@ class Pipeline:
     def _guard_plan(self, plan) -> None:
         if "deinterlace" in plan.missing_filters and plan.deinterlace:
             raise RuntimeError("需要去隔行，但当前 FFmpeg 没有 bwdif 或 yadif。")
-        if "hqdn3d" in plan.missing_filters and plan.cleanup != "off":
+        if "curves" in plan.missing_filters and plan.fill != "off":
+            raise RuntimeError("需要补光，但当前 FFmpeg 没有亮度曲线 curves。")
+        if "hqdn3d" in plan.missing_filters and (plan.cleanup != "off" or plan.fill != "off"):
             raise RuntimeError("需要去噪，但当前 FFmpeg 没有 hqdn3d。")
+
+    def _ensure_engine(self, needs_model: bool) -> None:
+        if not needs_model:
+            return
+        self._emit_log("正在检查修脸和放大所需的环境。")
+        ok, message = engine_status(self.engine)
+        if not ok:
+            raise RuntimeError(message)
 
     def _ffmpeg(self) -> str:
         if not self.engine.ffmpeg:
@@ -448,7 +488,15 @@ def _plan_dump(plan) -> dict:
         "detector": plan.detector,
         "half": plan.half,
         "cleanup": plan.cleanup,
+        "restore_faces": plan.restore_faces,
+        "needs_model": plan.needs_model,
     }
+
+
+def _restore_label(restore_faces: bool, upscale: int) -> str:
+    if not restore_faces:
+        return "只放大"
+    return "修脸并放大" if upscale > 1 else "修脸"
 
 
 def _split_vf(chain: str) -> list[str]:

@@ -1,4 +1,4 @@
-from qingying.filters import build_preprocess, output_filters, should_deinterlace
+from qingying.filters import FILL_CURVE, build_preprocess, output_filters, should_deinterlace
 
 
 def test_clean_order_is_deinterlace_then_denoise_then_deblock():
@@ -55,6 +55,41 @@ def test_interp_filter_does_not_replace_source_timing():
     chain = output_filters("video", "interp60", "keep")
     assert chain is not None
     assert chain.startswith("minterpolate=fps=60")
+
+
+def test_night_fill_lifts_shadows_between_two_light_denoises():
+    prep = build_preprocess("video", True, "standard", fill="lift")
+    chain = prep.chain()
+    assert chain is not None
+    assert chain.index("bwdif") < chain.index("hqdn3d") < chain.index("curves=")
+    assert chain.index("curves=") < chain.rindex("hqdn3d") < chain.index("deblock")
+    assert chain.count("hqdn3d=1.5:1.2:2:1.5") == 2
+    assert "hqdn3d=2.5" not in chain
+    assert FILL_CURVE in chain
+    assert "1/1" in chain
+
+
+def test_photo_fill_is_spatial_and_skips_deinterlace():
+    prep = build_preprocess("photo", True, "off", fill="lift")
+    chain = prep.chain()
+    assert chain is not None
+    assert "bwdif" not in chain
+    assert "deblock" not in chain
+    assert chain.count("hqdn3d=0.8:0.6:0:0") == 2
+    assert "curves=" in chain
+
+
+def test_fill_off_keeps_the_original_cleanup_order():
+    chain = build_preprocess("video", False, "strong").chain()
+    assert chain is not None
+    assert "curves=" not in chain
+    assert "hqdn3d=5:4:7:5" in chain
+
+
+def test_missing_curves_blocks_fill():
+    prep = build_preprocess("video", False, "light", available={"hqdn3d", "deblock"}, fill="lift")
+    assert "curves" in prep.missing
+    assert "curves=" not in (prep.chain() or "")
 
 
 def test_photo_long_edge_cap_does_not_upscale():

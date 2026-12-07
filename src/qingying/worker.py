@@ -39,6 +39,7 @@ class Restorer:
         self.half = bool(job.get("half", True))
         self.upscale = max(1, int(job.get("upscale") or 1))
         self.fidelity = float(job.get("fidelity") or 0.7)
+        self.restore_faces = bool(job.get("restore_faces", True))
         self.device = None
         self.net = None
         self.helper = None
@@ -46,43 +47,55 @@ class Restorer:
         self.use_parse = True
 
     def load(self) -> None:
+        if not self.restore_faces and self.upscale <= 1:
+            emit({"event": "log", "message": "不修脸，也不放大。画面保持补光和清理后的样子。"})
+            return
         root = self.job.get("codeformer_root") or ""
         if not root or not Path(root).is_dir():
-            raise RuntimeError("没有找到 CodeFormer 源码，无法修脸。")
+            raise RuntimeError("没有找到 CodeFormer 源码，无法继续。")
         if root not in sys.path:
             sys.path.insert(0, root)
         model_dir = Path(self.job["model_dir"])
         face_path = model_dir / "codeformer.pth"
-        if not face_path.is_file():
+        if self.restore_faces and not face_path.is_file():
             raise RuntimeError(f"缺少人脸模型：{face_path}")
         if self.upscale > 1 and not (model_dir / "RealESRGAN_x2plus.pth").is_file():
             raise RuntimeError(f"缺少放大模型：{model_dir / 'RealESRGAN_x2plus.pth'}")
-        _install_local_weights(model_dir, root)
+        if self.restore_faces:
+            _install_local_weights(model_dir, root)
 
         import torch
-        from basicsr.utils.registry import ARCH_REGISTRY
-        import basicsr.archs.codeformer_arch  # noqa: F401  registers CodeFormer
 
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         if self.device.type != "cuda":
             self.half = False
-        net = ARCH_REGISTRY.get("CodeFormer")(
-            dim_embd=512,
-            codebook_size=1024,
-            n_head=8,
-            n_layers=9,
-            connect_list=["32", "64", "128", "256"],
-        ).to(self.device)
-        checkpoint = torch.load(str(face_path), map_location="cpu")
-        weights = checkpoint["params_ema"] if isinstance(checkpoint, dict) and "params_ema" in checkpoint else checkpoint
-        net.load_state_dict(weights, strict=True)
-        net.eval()
-        self.net = net
-        self.helper = self._make_helper()
+        if self.restore_faces:
+            from basicsr.utils.registry import ARCH_REGISTRY
+            import basicsr.archs.codeformer_arch  # noqa: F401  registers CodeFormer
+
+            net = ARCH_REGISTRY.get("CodeFormer")(
+                dim_embd=512,
+                codebook_size=1024,
+                n_head=8,
+                n_layers=9,
+                connect_list=["32", "64", "128", "256"],
+            ).to(self.device)
+            checkpoint = torch.load(str(face_path), map_location="cpu")
+            weights = checkpoint["params_ema"] if isinstance(checkpoint, dict) and "params_ema" in checkpoint else checkpoint
+            net.load_state_dict(weights, strict=True)
+            net.eval()
+            self.net = net
+            self.helper = self._make_helper()
         if self.upscale > 1:
             self._load_upsampler()
         where = "显卡" if self.device.type == "cuda" else "处理器"
-        emit({"event": "log", "message": f"模型已载入，使用{where}。先修脸，再放大。"})
+        if self.restore_faces and self.upscale > 1:
+            doing = "先修脸，再放大。"
+        elif self.restore_faces:
+            doing = "只修脸，不放大。"
+        else:
+            doing = "不修脸，只放大补光后的画面。"
+        emit({"event": "log", "message": f"模型已载入，使用{where}。{doing}"})
 
     def run(self) -> int:
         frames = _frames(Path(self.job["frames_dir"]))
@@ -124,7 +137,7 @@ class Restorer:
     def restore(self, image):
         import torch
 
-        faced = self._restore_faces(image)
+        faced = self._restore_faces(image) if self.restore_faces else image
         if self.upscale <= 1 or self.upsampler is None:
             return faced
         if self.device is not None and self.device.type == "cuda":

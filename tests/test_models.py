@@ -41,6 +41,12 @@ def test_existing_file_is_not_downloaded_again(tmp_path, monkeypatch):
     download_models(tmp_path, fetch=fetch)
 
 
+def test_fill_without_upscale_does_not_need_weights(tmp_path):
+    ok, message = models_ready(tmp_path, upscale=1, restore_faces=False)
+    assert ok is True
+    assert "不需要下载模型" in message
+
+
 def test_ready_message_tells_user_to_pass_files_without_github(tmp_path):
     ok, message = models_ready(tmp_path, upscale=2)
     assert ok is False

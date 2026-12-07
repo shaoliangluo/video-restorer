@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from qingying import __version__
-from qingying.advice import Choices, cleanup_help, fidelity_text, headline, recommend_upscale, resolve
+from qingying.advice import Choices, cleanup_help, fidelity_text, fill_help, headline, recommend_upscale, resolve
 from qingying.engine import codeformer_root, locate_engine
 from qingying.hardware import Hardware, detect
 from qingying.media import (
@@ -50,7 +50,8 @@ from qingying.ui.widgets import Card, note, wrapping
 
 ABOUT = (
     f"清影修复 {__version__}\n\n"
-    "顺序固定：先清理（去隔行、去噪、去方块），再修脸，最后才放大。\n\n"
+    "顺序固定：先清理（去隔行、去噪、去方块），再修脸，最后才放大。\n"
+    "夜间只能看到轮廓时，可以改为只补光、不修脸。补光只抬暗部，不重画人物。\n\n"
     "修脸使用 CodeFormer。它的 S-Lab License 1.0 默认只允许非商用，"
     "把模型和代码放进售卖的安装包之前，需要作者的书面许可。\n"
     "放大使用 Real-ESRGAN，代码是 BSD 许可，再分发时要保留版权声明。\n"
@@ -127,6 +128,7 @@ class MainWindow(QMainWindow):
         self.form.setSpacing(10)
         self._build_source()
         self._build_cleanup()
+        self._build_fill()
         self._build_fps()
         self._build_scale()
         self._build_face()
@@ -143,7 +145,7 @@ class MainWindow(QMainWindow):
         text = QVBoxLayout()
         title = QLabel("清影修复")
         title.setObjectName("title")
-        subtitle = QLabel("先清理，再修脸，最后放大。老视频和旧照片都按这个顺序，避免把噪点当成细节。")
+        subtitle = QLabel("先清理，再修脸，最后放大。夜间轮廓可以改为只补光、不修脸。")
         subtitle.setObjectName("muted")
         subtitle.setWordWrap(True)
         text.addWidget(title)
@@ -238,6 +240,26 @@ class MainWindow(QMainWindow):
         card.add(self.deint_row)
         self.deint_help = wrapping("只有确认是隔行扫描才去隔行。完整帧再去一次，画面会变软。帧数保持不变，声音才对得上。")
         card.add(self.deint_help)
+        self.form.addWidget(card)
+
+    def _build_fill(self) -> None:
+        card = Card("夜间补光")
+        card.add(note("夜里只能看到轮廓时用。只抬暗部亮度，不重画人物。默认关闭，白天的老录像保持原流程。"))
+        self.fill_group = QButtonGroup(self)
+        labels = (
+            ("off", "关闭"),
+            ("lift", "只补光，不修脸（夜间轮廓用这个）"),
+            ("lift_face", "补光后仍修脸（五官已经能看清才用）"),
+        )
+        for value, text in labels:
+            button = QRadioButton(text)
+            button.setProperty("value", value)
+            self.fill_group.addButton(button)
+            card.add(button)
+            if value == "off":
+                button.setChecked(True)
+        self.fill_help = wrapping("")
+        card.add(self.fill_help)
         self.form.addWidget(card)
 
     def _build_fps(self) -> None:
@@ -397,6 +419,7 @@ class MainWindow(QMainWindow):
         self.photo_btn.clicked.connect(lambda: self._set_mode("photo"))
         for group in (
             self.cleanup_group,
+            self.fill_group,
             self.deint_group,
             self.fps_group,
             self.scale_group,
@@ -451,7 +474,13 @@ class MainWindow(QMainWindow):
         media = self._current_media()
         self._sync_dynamic_labels(media)
         self.cleanup_help.setText(cleanup_help(self.mode, self._value(self.cleanup_group, "standard")))
-        self.face_help.setText(fidelity_text(self.slider.value(), self.mode))
+        fill = self._value(self.fill_group, "off")
+        self.fill_help.setText(fill_help(fill, self.mode))
+        self.slider.setEnabled(fill != "lift")
+        if fill == "lift":
+            self.face_help.setText("这一档不修脸。滑杆不起作用，避免把看不清的轮廓画成另一张脸。")
+        else:
+            self.face_help.setText(fidelity_text(self.slider.value(), self.mode))
         self.probe_error.setText("")
         if media is None:
             self.plan = None
@@ -464,6 +493,7 @@ class MainWindow(QMainWindow):
             self.headline.setText(headline(media, count))
             self.summary_label.setText("\n".join(f"{index}. {step}" for index, step in enumerate(self.plan.steps, 1)))
             self.notes_label.setText("\n".join(self.plan.notes))
+            self._sync_stage_label()
         self._render_checks()
         blocked = next((item for item in self.checks if item.level == "block"), None)
         self.start_btn.setEnabled(blocked is None and self.plan is not None)
@@ -491,17 +521,24 @@ class MainWindow(QMainWindow):
                 self.recommend_radio.setText(
                     f"按推荐：{scale} 倍，大约 {media.width * scale}×{media.height * scale}"
                 )
+            elif self._value(self.fill_group, "off") == "lift":
+                self.recommend_radio.setText("按推荐：不再放大")
             else:
                 self.recommend_radio.setText("按推荐：不再放大，只修脸")
         else:
             self.recommend_radio.setText("按推荐倍数")
+        if self._value(self.fill_group, "off") == "lift":
+            self.none_radio.setText("不放大")
+        else:
+            self.none_radio.setText("不放大，只修脸")
 
     def _render_checks(self) -> None:
         media = self._current_media()
         output = self.output_edit.text().strip()
         upscale = self.plan.upscale if self.plan else 1
         detector = self.plan.detector if self.plan else "retinaface_mobile0.25"
-        ready, model_message = models_state(model_dir(), upscale, detector)
+        restore_faces = self.plan.restore_faces if self.plan else True
+        ready, model_message = models_state(model_dir(), upscale, detector, restore_faces)
         resume_done, resume_total = self._resume_counts()
         filters = ffmpeg_filter_names() or set()
         self.checks = inspect(
@@ -559,6 +596,7 @@ class MainWindow(QMainWindow):
             upscale_mode=self._value(self.scale_group, "recommend"),
             output_mode=self._value(output_group, "keep"),
             fidelity=self.slider.value(),
+            fill=self._value(self.fill_group, "off"),
         )
 
     def _current_media(self):
@@ -687,7 +725,13 @@ class MainWindow(QMainWindow):
         self.stats = {}
         self.start_btn.setEnabled(False)
         self.stop_btn.setEnabled(True)
-        self._append("开始。顺序是先清理，再修脸，最后放大。")
+        fill = self._value(self.fill_group, "off")
+        if fill == "lift":
+            self._append("开始。顺序是先清理，再补光，不修脸。")
+        elif fill == "lift_face":
+            self._append("开始。顺序是先清理，再补光，然后修脸，最后放大。")
+        else:
+            self._append("开始。顺序是先清理，再修脸，最后放大。")
         self.run_thread.start()
 
     def _stop(self) -> None:
@@ -837,6 +881,7 @@ class MainWindow(QMainWindow):
         except (TypeError, ValueError):
             self.slider.setValue(75)
         self._check_value(self.cleanup_group, str(self.settings.value("cleanup", "standard")))
+        self._check_value(self.fill_group, str(self.settings.value("fill", "off")))
         self._check_value(self.deint_group, str(self.settings.value("deinterlace", "auto")))
         self._check_value(self.fps_group, str(self.settings.value("fps", "follow")))
         self._check_value(self.scale_group, str(self.settings.value("upscale", "recommend")))
@@ -853,6 +898,7 @@ class MainWindow(QMainWindow):
         self.settings.setValue("output", self.output_edit.text())
         self.settings.setValue("fidelity", self.slider.value())
         self.settings.setValue("cleanup", self._value(self.cleanup_group, "standard"))
+        self.settings.setValue("fill", self._value(self.fill_group, "off"))
         self.settings.setValue("deinterlace", self._value(self.deint_group, "auto"))
         self.settings.setValue("fps", self._value(self.fps_group, "follow"))
         self.settings.setValue("upscale", self._value(self.scale_group, "recommend"))
@@ -881,6 +927,19 @@ class MainWindow(QMainWindow):
             if button.property("value") == value:
                 button.setChecked(True)
                 return
+
+    def _sync_stage_label(self) -> None:
+        label = self.stage_widgets.get("restore")
+        if label is None or self.plan is None:
+            return
+        if not self.plan.needs_model:
+            label.setText("跳过修脸")
+        elif not self.plan.restore_faces:
+            label.setText("只放大")
+        elif self.plan.upscale > 1:
+            label.setText("修脸放大")
+        else:
+            label.setText("修脸")
 
 
 class ProbeThread(QThread):

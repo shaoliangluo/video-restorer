@@ -48,6 +48,10 @@ def test_window_explains_cleanup_before_upscale(tmp_path):
     window.set_hardware(from_specs("NVIDIA GeForce GTX 1650", 4096, 400, 16000, 8000))
     window.output_edit.setText(str(tmp_path))
     window.show_media(media)
+    for button in window.fill_group.buttons():
+        if button.property("value") == "off":
+            button.setChecked(True)
+    window.refresh()
     text = window.summary_label.text()
     assert text.index("先清理") < text.index("修复人脸") < text.index("再放大")
     assert "梳齿" in text
@@ -56,6 +60,34 @@ def test_window_explains_cleanup_before_upscale(tmp_path):
     assert window.plan.deinterlace is True
     assert window.plan.upscale == 2
     assert "128" in window.notes_label.text()
+    window.close()
+
+
+def test_night_fill_option_skips_face_copy(tmp_path):
+    _app()
+    window = MainWindow()
+    source = tmp_path / "night.avi"
+    source.write_bytes(b"x")
+    media = MediaInfo(**{**_video().__dict__, "path": str(source)})
+    window.output_edit.setText(str(tmp_path))
+    window.show_media(media)
+    for button in window.fill_group.buttons():
+        if button.property("value") == "lift":
+            button.setChecked(True)
+    for button in window.scale_group.buttons():
+        if button.property("value") == "none":
+            button.setChecked(True)
+    window.refresh()
+    text = window.summary_label.text()
+    assert "补光" in text
+    assert "不修脸" in text
+    assert "修复人脸" not in text
+    assert window.plan is not None
+    assert window.plan.needs_model is False
+    assert window.slider.isEnabled() is False
+    for button in window.fill_group.buttons():
+        if button.property("value") == "off":
+            button.setChecked(True)
     window.close()
 
 

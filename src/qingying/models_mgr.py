@@ -31,18 +31,28 @@ def source_urls(name: str) -> list[str]:
     return [prefix + official for prefix in MIRRORS] + [official]
 
 
-def required_specs(upscale: int, detector: str) -> tuple[tuple[str, str, int], ...]:
-    names = {"codeformer.pth", "detection_mobilenet0.25_Final.pth", "parsing_parsenet.pth"}
+def required_specs(upscale: int, detector: str, restore_faces: bool = True) -> tuple[tuple[str, str, int], ...]:
+    names: set[str] = set()
+    if restore_faces:
+        names.update({"codeformer.pth", "detection_mobilenet0.25_Final.pth", "parsing_parsenet.pth"})
+        if "resnet50" in detector:
+            names.add("detection_Resnet50_Final.pth")
     if upscale > 1:
         names.add("RealESRGAN_x2plus.pth")
-    if "resnet50" in detector:
-        names.add("detection_Resnet50_Final.pth")
     return tuple(item for item in MODEL_SPECS if item[0] in names)
 
 
-def models_ready(folder: Path, upscale: int, detector: str = "retinaface_mobile0.25") -> tuple[bool, str]:
+def models_ready(
+    folder: Path,
+    upscale: int,
+    detector: str = "retinaface_mobile0.25",
+    restore_faces: bool = True,
+) -> tuple[bool, str]:
+    specs = required_specs(upscale, detector, restore_faces)
+    if not specs:
+        return True, "这一路只做清理和补光，不需要下载模型。"
     missing = []
-    for name, label, minimum in required_specs(upscale, detector):
+    for name, label, minimum in specs:
         if not valid_weight(folder / name, minimum):
             missing.append(label)
     if missing:
