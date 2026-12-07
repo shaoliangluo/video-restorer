@@ -82,9 +82,14 @@
               <span class="help-tip">选定后自动生成体检方案</span>
             </div>
 
+            <div class="preset-row" style="margin-bottom: 12px">
+              <span class="preset-chip" :class="{ active: mediaKind === 'video' }" @click="!isRunning && setMediaKind('video')">旧视频</span>
+              <span class="preset-chip" :class="{ active: mediaKind === 'photo' }" @click="!isRunning && setMediaKind('photo')">旧照片</span>
+            </div>
+
             <div class="field-group">
               <div class="field-label">
-                <span>待修复旧录像路径</span>
+                <span>{{ mediaKind === 'photo' ? '待修复旧照片路径' : '待修复旧录像路径' }}</span>
               </div>
               <div class="input-row">
                 <input
@@ -93,14 +98,14 @@
                   class="text-input"
                   v-model="videoPath"
                   :disabled="isRunning"
-                  placeholder="点击右侧「选择视频」或直接粘贴视频路径，例如 D:\老录像\1998演出.mp4"
+                  :placeholder="mediaKind === 'photo' ? '点击右侧「选择照片」或粘贴照片路径' : '点击右侧「选择视频」或直接粘贴视频路径，例如 D:\\老录像\\1998演出.mp4'"
                   @input="videoPath = $event.target.value"
                   @change="videoPath = $event.target.value; probeSelectedVideo()"
                   @keyup.enter="videoPath = $event.target.value; probeSelectedVideo()"
                   @blur="videoPath = $event.target.value; probeSelectedVideo()"
                 />
-                <button class="btn btn-primary" @click="browseVideo" :disabled="isRunning || probing">
-                  选择视频...
+                <button class="btn btn-primary" @click="mediaKind === 'photo' ? browsePhoto() : browseVideo()" :disabled="isRunning || probing">
+                  {{ mediaKind === 'photo' ? '选择照片...' : '选择视频...' }}
                 </button>
                 <button class="btn btn-secondary" @click="probeSelectedVideo" :disabled="isRunning || probing || !videoPath">
                   {{ probing ? '体检中...' : '重新体检' }}
@@ -117,9 +122,9 @@
               </div>
               <div class="probe-specs">
                 <span class="spec-chip">分辨率 {{ probeData.width }}×{{ probeData.height }}（{{ probeData.aspect_ratio }}）</span>
-                <span class="spec-chip">帧率 {{ probeData.fps }} fps</span>
-                <span class="spec-chip">时长 {{ probeData.duration_text }}（约 {{ probeData.total_frames }} 帧）</span>
-                <span class="spec-chip">{{ probeData.has_audio ? '含原片音轨 (' + (probeData.audio_codec || 'audio') + ')' : '无音轨（静音视频）' }}</span>
+                <span class="spec-chip" v-if="mediaKind !== 'photo'">帧率 {{ probeData.fps }} fps</span>
+                <span class="spec-chip" v-if="mediaKind !== 'photo'">时长 {{ probeData.duration_text }}（约 {{ probeData.total_frames }} 帧）</span>
+                <span class="spec-chip" v-if="mediaKind !== 'photo'">{{ probeData.has_audio ? '含原片音轨 (' + (probeData.audio_codec || 'audio') + ')' : '无音轨（静音视频）' }}</span>
                 <span class="spec-chip">预计临时缓存 ~{{ probeData.recommend.estimated_temp_gb }} GB</span>
               </div>
               <div class="probe-summary">{{ probeData.recommend.summary_text }}</div>
@@ -202,6 +207,30 @@
                   <span class="preset-chip" :class="{ active: form.fidelity_weight === 0.9 }" @click="!isRunning && (form.fidelity_weight = 0.9)">
                     0.90 高度还原神态细节
                   </span>
+                  <span class="preset-chip" :class="{ active: Number(form.fidelity_weight) === 1 }" @click="!isRunning && (form.fidelity_weight = 1)">
+                    1.00 更忠于原貌
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div class="field-group">
+              <div class="field-label">
+                <span>夜间补光</span>
+                <span class="help-tip">默认关闭。只抬暗部，不重画人物</span>
+              </div>
+              <div class="radio-cards">
+                <div class="radio-card" :class="{ active: form.fill === 'off' }" @click="!isRunning && (form.fill = 'off')">
+                  <div class="radio-card-title"><span>关闭</span><span class="rec-tag">默认</span></div>
+                  <div class="radio-card-desc">白天的老录像和旧照片保持原来的顺序：清理，修脸，放大。</div>
+                </div>
+                <div class="radio-card" :class="{ active: form.fill === 'lift' }" @click="!isRunning && (form.fill = 'lift')">
+                  <div class="radio-card-title"><span>只补光，不修脸</span></div>
+                  <div class="radio-card-desc">夜里只能看到轮廓时用。只抬暗部，不重画人物。纯黑处补不出五官。</div>
+                </div>
+                <div class="radio-card" :class="{ active: form.fill === 'lift_face' }" @click="!isRunning && (form.fill = 'lift_face')">
+                  <div class="radio-card-title"><span>补光后仍修脸</span></div>
+                  <div class="radio-card-desc">五官已经能看清才用。轮廓还是糊成一团时，脸可能被改形。</div>
                 </div>
               </div>
             </div>
@@ -222,7 +251,33 @@
                     <span class="rec-tag">默认推荐</span>
                   </div>
                   <div class="radio-card-desc">
-                    自动等比缩放至 1920×1080 并居中补纯黑边，4:3 老片人物、吉他乐器绝不拉伸变形。
+                    等比放进 1920×1080 并居中补纯黑边。原片已经更大时保持原尺寸，不压回 1080P，也不拉伸。
+                  </div>
+                </div>
+
+                <div
+                  class="radio-card"
+                  :class="{ active: form.output_mode === '2k_pad' }"
+                  @click="!isRunning && (form.output_mode = '2k_pad')"
+                >
+                  <div class="radio-card-title">
+                    <span>标准 2K 完整适配</span>
+                  </div>
+                  <div class="radio-card-desc">
+                    等比放进 2560×1440 并居中补黑边。原片已经更大时保持原尺寸，不拉伸。
+                  </div>
+                </div>
+
+                <div
+                  class="radio-card"
+                  :class="{ active: form.output_mode === '4k_pad' }"
+                  @click="!isRunning && (form.output_mode = '4k_pad')"
+                >
+                  <div class="radio-card-title">
+                    <span>标准 4K 完整适配</span>
+                  </div>
+                  <div class="radio-card-desc">
+                    等比放进 3840×2160 并居中补黑边。比 4K 更大的原片保持原尺寸，不压小。
                   </div>
                 </div>
 
@@ -241,8 +296,10 @@
               </div>
             </div>
 
+            <div class="field-hint" v-if="mediaKind === 'photo'">照片不放进 16:9 画布。2K、4K 只把长边放到 2560 或 3840，已经更大则保持原尺寸。</div>
+
             <!-- 视频帧率设置 -->
-            <div class="field-group">
+            <div class="field-group" v-if="mediaKind !== 'photo'">
               <div class="field-label">
                 <span>视频帧率同步策略</span>
               </div>
@@ -326,6 +383,7 @@
               <div class="radio-cards" style="margin-top: 10px">
                 <div
                   class="radio-card"
+                  v-if="mediaKind !== 'photo'"
                   :class="{ active: form.temporal_stabilize }"
                   @click="!isRunning && (form.temporal_stabilize = !form.temporal_stabilize)"
                 >
@@ -493,7 +551,7 @@
 
             <!-- 实时最新帧缩略图预览（防黑底单人头肉眼验证） -->
             <div class="field-label">
-              <span>最新合成源全图预览（直读 final_results，每 10 帧自动刷新）</span>
+              <span>最新合成源全图预览（每 10 帧自动刷新）</span>
               <span class="help-tip" v-if="task && task.preview_frame">第 {{ task.preview_frame }} 帧</span>
             </div>
             <div class="preview-viewport">
@@ -514,8 +572,8 @@
                 </button>
               </template>
               <div class="preview-empty" v-else>
-                启动修复后，此处将实时展示 <code>final_results</code> 最新修复全图。<br />
-                您可以直观确认「舞台背景、吉他乐器、人物五官完整融合，绝无黑底单人头」。
+                启动修复后，这里会显示最新修好的完整画面。<br />
+                可以确认背景、人物和五官在同一张图里，不是只剩一张脸。
               </div>
             </div>
 

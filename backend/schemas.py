@@ -32,7 +32,7 @@ class RecommendConfig(BaseModel):
     fidelity_weight: float = 0.80
     fps_mode: Literal["keep", "custom"] = "keep"
     target_fps: float
-    output_mode: Literal["1080p_pad", "native_2x"] = "1080p_pad"
+    output_mode: Literal["1080p_pad", "2k_pad", "4k_pad", "native_2x"] = "1080p_pad"
     bg_tile: int = 128
     deblock: bool = True
     remove_overlay: bool = True
@@ -70,6 +70,7 @@ class VideoProbeResponse(BaseModel):
     total_frames: int
     has_audio: bool
     audio_codec: str | None = None
+    media_kind: Literal["video", "photo"] = "video"
     recommend: RecommendConfig
     existing_task_id: str | None = None
     existing_task: ExistingTaskSummary | None = None
@@ -81,7 +82,7 @@ class TaskStartRequest(BaseModel):
     fidelity_weight: float = Field(default=0.80, ge=0.0, le=1.0)
     fps_mode: Literal["keep", "custom"] = "keep"
     target_fps: float | None = Field(default=None, gt=0.0, le=120.0)
-    output_mode: Literal["1080p_pad", "native_2x"] = "1080p_pad"
+    output_mode: Literal["1080p_pad", "2k_pad", "4k_pad", "native_2x"] = "1080p_pad"
     bg_tile: int = Field(default=128, ge=64, le=1024)
     face_upsample: bool = False
     # 清晰度引擎：general_x4v3=标准(快)，x4plus=高质量(约慢 10 倍)
@@ -92,6 +93,8 @@ class TaskStartRequest(BaseModel):
     text_enhance: bool = True
     # 超分前去除压缩方块（标清/低码率老视频推荐开启）
     deblock: bool = True
+    # 夜间补光：off 关闭，lift 只补光不修脸，lift_face 补光后仍修脸
+    fill: Literal["off", "lift", "lift_face"] = "off"
     # 自动识别并抹掉画面顶部的固定台标/水印文字（出版社标识等）
     remove_overlay: bool = True
     # 手动框选台标区域 [x0, y0, x1, y1]（原片像素）；为空则自动识别

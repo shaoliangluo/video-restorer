@@ -16,7 +16,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 # 确保以任意工作目录启动时均可正确导入 backend 包
@@ -109,7 +109,7 @@ def api_video_probe(req: VideoProbeRequest) -> VideoProbeResponse:
     try:
         return probe_video(req.video_path)
     except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -138,7 +138,20 @@ def api_task_stop(req: TaskStopRequest) -> TaskStatusResponse:
 def api_task_status(task_id: str | None = Query(default=None)) -> TaskStatusResponse:
     status = task_manager.get_status(task_id)
     if status is None:
-        raise HTTPException(status_code=404, detail="未找到对应的任务状态。")
+        if task_id:
+            raise HTTPException(status_code=404, detail="未找到对应的任务状态。")
+        return TaskStatusResponse(
+            task_id="",
+            video_path="",
+            output_dir="",
+            status="idle",
+            stage="precheck",
+            stage_label="还没有任务",
+            current_frame=0,
+            total_frames=0,
+            percent=0,
+            logs=[],
+        )
     return status
 
 
@@ -224,47 +237,67 @@ def api_open_folder(req: OpenFolderRequest) -> dict:
     return {"ok": True, "opened": str(target.resolve())}
 
 
-@app.post("/api/system/select_video")
-def api_select_video() -> dict:
-    """Web 阶段即可弹出 Windows 原生文件选择框，无需用户手敲路径。"""
-    script = (
-        "import tkinter as tk; from tkinter import filedialog; "
-        "root = tk.Tk(); root.withdraw(); root.attributes('-topmost', True); "
-        "p = filedialog.askopenfilename(title='选择待修复的旧录像文件', "
-        "filetypes=[('视频文件', '*.mp4 *.avi *.mkv *.mov *.wmv *.flv *.mpg *.mpeg *.m4v *.ts *.vob *.rmvb'), ('所有文件', '*.*')]); "
-        "print(p, end='')"
-    )
+def _dialog_stdout(script: str) -> str:
+    """文件框跑在子进程里。中文路径必须按 UTF-8 传回来，否则体检会报找不到文件。"""
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
     proc = subprocess.run(
-        [sys.executable, "-c", script],
+        [sys.executable, "-X", "utf8", "-c", script],
         capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",
         timeout=120,
+        env=env,
     )
-    selected = proc.stdout.strip()
+    return proc.stdout.strip().strip('"').strip("'")
+
+
+@app.post("/api/system/select_video")
+def api_select_video() -> dict:
+    """Web 阶段即可弹出 Windows 原生文件选择框，无需用户手敲路径。"""
+    selected = _dialog_stdout(
+        "import sys; sys.stdout.reconfigure(encoding='utf-8'); "
+        "import tkinter as tk; from tkinter import filedialog; "
+        "root = tk.Tk(); root.withdraw(); root.attributes('-topmost', True); "
+        "p = filedialog.askopenfilename(title='选择待修复的旧录像文件', "
+        "filetypes=[('视频文件', '*.mp4 *.avi *.mkv *.mov *.wmv *.flv *.mpg *.mpeg *.m4v *.ts *.vob *.rmvb'), ('所有文件', '*.*')]); "
+        "sys.stdout.write(p)"
+    )
+    return {"selected": bool(selected), "path": str(Path(selected)) if selected else ""}
+
+
+@app.post("/api/system/select_photo")
+def api_select_photo() -> dict:
+    """弹出照片选择框。照片不走视频的帧率和音轨。"""
+    selected = _dialog_stdout(
+        "import sys; sys.stdout.reconfigure(encoding='utf-8'); "
+        "import tkinter as tk; from tkinter import filedialog; "
+        "root = tk.Tk(); root.withdraw(); root.attributes('-topmost', True); "
+        "p = filedialog.askopenfilename(title='选择待修复的旧照片', "
+        "filetypes=[('照片', '*.jpg *.jpeg *.png *.bmp *.webp *.tif *.tiff'), ('所有文件', '*.*')]); "
+        "sys.stdout.write(p)"
+    )
     return {"selected": bool(selected), "path": str(Path(selected)) if selected else ""}
 
 
 @app.post("/api/system/select_folder")
 def api_select_folder() -> dict:
     """弹出 Windows 原生文件夹选择框用于选择成片输出目录。"""
-    script = (
+    selected = _dialog_stdout(
+        "import sys; sys.stdout.reconfigure(encoding='utf-8'); "
         "import tkinter as tk; from tkinter import filedialog; "
         "root = tk.Tk(); root.withdraw(); root.attributes('-topmost', True); "
         "p = filedialog.askdirectory(title='选择修复成片保存目录'); "
-        "print(p, end='')"
+        "sys.stdout.write(p)"
     )
-    proc = subprocess.run(
-        [sys.executable, "-c", script],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=120,
-    )
-    selected = proc.stdout.strip()
     return {"selected": bool(selected), "path": str(Path(selected)) if selected else ""}
+
+
+@app.get("/favicon.ico")
+def favicon() -> Response:
+    return Response(status_code=204)
 
 
 class NoCacheStaticFiles(StaticFiles):

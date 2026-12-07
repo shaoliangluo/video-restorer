@@ -30,6 +30,7 @@ from backend.schemas import TaskStartRequest, TaskStatusResponse
 from backend.services.ffmpeg_worker import (
     compose_video,
     deblock_frames,
+    extract_still,
     extract_audio,
     extract_frames,
     verify_output_video,
@@ -353,7 +354,8 @@ class TaskManager:
             self._save_state_file(rt)
 
             meta = probe_video(rt.video_path)
-            target_fps = meta.fps if req.fps_mode == "keep" or not req.target_fps else float(req.target_fps)
+            is_still = meta.media_kind == "photo"
+            target_fps = 1.0 if is_still else (meta.fps if req.fps_mode == "keep" or not req.target_fps else float(req.target_fps))
             rt.total_frames = meta.total_frames
 
             rt.add_log(
@@ -362,7 +364,9 @@ class TaskManager:
             )
 
             has_valid_audio = False
-            if meta.has_audio:
+            if is_still:
+                rt.add_log("照片任务：不抽音轨，不补帧，也不做多帧稳定。")
+            elif meta.has_audio:
                 has_valid_audio = extract_audio(Path(rt.video_path), audio_path, log_cb=rt.add_log)
             else:
                 rt.add_log("原片不含音频流，最终压制将按纯画面无声轨封装。")
@@ -375,7 +379,7 @@ class TaskManager:
                 else []
             )
 
-            if req.resume and saved_state.get("extract_completed") and len(existing_inputs) > 0:
+            if req.resume and saved_state.get("extract_completed") and saved_state.get("fill", "off") == req.fill and len(existing_inputs) > 0:
                 actual_frames = len(existing_inputs)
                 rt.add_log(f"复用已有无损拆帧序列：共 {actual_frames} 帧 PNG。")
             else:
@@ -389,16 +393,25 @@ class TaskManager:
                     rt.total_frames = max(tot, cur)
                     rt.percent = 3.0 + min(7.0, (cur / max(tot, 1)) * 7.0)
 
-                actual_frames = extract_frames(
-                    video_path=Path(rt.video_path),
-                    frames_dir=input_frames_dir,
-                    target_fps=target_fps,
-                    expected_frames=meta.total_frames,
-                    is_interlaced=meta.is_interlaced,
-                    stop_event=rt.stop_event,
-                    progress_cb=_on_extract_prog,
-                    log_cb=rt.add_log,
-                )
+                if is_still:
+                    actual_frames = extract_still(
+                        image_path=Path(rt.video_path),
+                        frames_dir=input_frames_dir,
+                        fill=req.fill,
+                        log_cb=rt.add_log,
+                    )
+                else:
+                    actual_frames = extract_frames(
+                        video_path=Path(rt.video_path),
+                        frames_dir=input_frames_dir,
+                        target_fps=target_fps,
+                        expected_frames=meta.total_frames,
+                        is_interlaced=meta.is_interlaced,
+                        fill=req.fill,
+                        stop_event=rt.stop_event,
+                        progress_cb=_on_extract_prog,
+                        log_cb=rt.add_log,
+                    )
 
             rt.total_frames = actual_frames
             rt.current_frame = 0
@@ -410,15 +423,29 @@ class TaskManager:
                     "has_valid_audio": has_valid_audio,
                     "target_fps": target_fps,
                     "source_duration": meta.duration,
+                    "fill": req.fill,
                 },
             )
 
             # ================= 阶段 3：inference =================
             rt.stage = "inference"
 
-            # 输出倍率：1080P 适配时一次性缩放到刚好装进 1920x1080；原比例模式为 2 倍
-            if req.output_mode == "1080p_pad":
-                target_scale = min(1920.0 / meta.width, 1080.0 / meta.height)
+            # 画布倍率：原片已经大于画布时不再压小；更小的片子最多放到 4 倍。
+            canvas = {"1080p_pad": (1920.0, 1080.0), "2k_pad": (2560.0, 1440.0), "4k_pad": (3840.0, 2160.0)}
+            if is_still:
+                long_edge = max(meta.width, meta.height)
+                if req.output_mode == "native_2x":
+                    target_scale = 2.0
+                elif req.output_mode == "2k_pad":
+                    target_scale = 1.0 if long_edge >= 2560 else min(2560.0 / long_edge, 4.0)
+                elif req.output_mode == "4k_pad":
+                    target_scale = 1.0 if long_edge >= 3840 else min(3840.0 / long_edge, 4.0)
+                else:
+                    target_scale = 1.0
+            elif req.output_mode in canvas:
+                target_w, target_h = canvas[req.output_mode]
+                need = min(target_w / meta.width, target_h / meta.height)
+                target_scale = 1.0 if need < 1 else min(need, 4.0)
             else:
                 target_scale = 2.0
 
@@ -426,6 +453,8 @@ class TaskManager:
             pipeline_sig = {
                 "engine": 5,
                 "deblock": bool(req.deblock),
+                "fill": req.fill,
+                "still": is_still,
                 "overlay": bool(req.remove_overlay),
                 "sr_model": req.sr_model,
                 "denoise": DEFAULT_DENOISE_STRENGTH,
@@ -525,8 +554,9 @@ class TaskManager:
                 face_upsample=req.face_upsample,
                 sr_model=req.sr_model,
                 denoise_strength=DEFAULT_DENOISE_STRENGTH,
-                temporal_stabilize=req.temporal_stabilize,
+                temporal_stabilize=req.temporal_stabilize and not is_still,
                 text_enhance=req.text_enhance,
+                restore_faces=req.fill != "lift",
                 target_scale=target_scale,
                 overlay_mask=overlay_mask,
                 stop_event=rt.stop_event,
@@ -545,39 +575,48 @@ class TaskManager:
             rt.stage = "compose"
             rt.percent = 91.0
             rt.eta_seconds = None
-            rt.add_log("全部帧 AI 修复完成！进入阶段四：唯一读取 final_results 合成高清成片...")
-            self._save_state_file(rt)
-
             out_dir_path = Path(rt.output_dir)
             out_dir_path.mkdir(parents=True, exist_ok=True)
             src_stem = Path(rt.video_path).stem
-            suffix_tag = "1080p" if req.output_mode == "1080p_pad" else "2x"
-            final_mp4 = out_dir_path / f"{src_stem}_restored_{suffix_tag}.mp4"
+            suffix_tag = {"1080p_pad": "1080p", "2k_pad": "2k", "4k_pad": "4k"}.get(req.output_mode, "2x")
+            if is_still:
+                rt.add_log("照片修复完成，正在保存成图片。不合成视频，也不加黑边。")
+                self._save_state_file(rt)
+                frames = sorted(path for path in final_results_dir.glob("*.png") if path.stat().st_size > 0)
+                if not frames:
+                    raise RuntimeError("照片修复结果为空。")
+                final_mp4 = out_dir_path / f"{src_stem}_restored_{suffix_tag}.png"
+                shutil.copyfile(frames[-1], final_mp4)
+            else:
+                rt.add_log("全部帧 AI 修复完成！进入阶段四：唯一读取 final_results 合成高清成片...")
+                self._save_state_file(rt)
+                final_mp4 = out_dir_path / f"{src_stem}_restored_{suffix_tag}.mp4"
 
-            def _on_compose_prog(cur: int, tot: int) -> None:
-                rt.current_frame = min(cur, tot)
-                rt.percent = 91.0 + min(8.0, (cur / max(tot, 1)) * 8.0)
+                def _on_compose_prog(cur: int, tot: int) -> None:
+                    rt.current_frame = min(cur, tot)
+                    rt.percent = 91.0 + min(8.0, (cur / max(tot, 1)) * 8.0)
 
-            compose_video(
-                final_results_dir=final_results_dir,
-                audio_path=audio_path if has_valid_audio else None,
-                output_mp4=final_mp4,
-                target_fps=target_fps,
-                output_mode=req.output_mode,
-                total_frames=actual_frames,
-                stop_event=rt.stop_event,
-                progress_cb=_on_compose_prog,
-                log_cb=rt.add_log,
-            )
+                compose_video(
+                    final_results_dir=final_results_dir,
+                    audio_path=audio_path if has_valid_audio else None,
+                    output_mp4=final_mp4,
+                    target_fps=target_fps,
+                    output_mode=req.output_mode,
+                    total_frames=actual_frames,
+                    stop_event=rt.stop_event,
+                    progress_cb=_on_compose_prog,
+                    log_cb=rt.add_log,
+                )
 
             # ================= 阶段 5：completed =================
             rt.stage = "completed"
-            verify_output_video(
-                output_mp4=final_mp4,
-                expected_duration=meta.duration,
-                target_fps=target_fps,
-                log_cb=rt.add_log,
-            )
+            if not is_still:
+                verify_output_video(
+                    output_mp4=final_mp4,
+                    expected_duration=meta.duration,
+                    target_fps=target_fps,
+                    log_cb=rt.add_log,
+                )
 
             rt.output_file = str(final_mp4.resolve())
             rt.current_frame = actual_frames

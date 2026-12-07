@@ -77,9 +77,14 @@ set "HAS_NV="
 where nvidia-smi >nul 2>nul && set "HAS_NV=1"
 
 echo.
+"%VPY%" -c "import torch" >nul 2>nul
+if not errorlevel 1 (
+    echo [2/4] PyTorch 已经装好，跳过约 2.5GB 的下载。
+    goto deps
+)
 "%VPY%" -m pip install --upgrade pip %PIP_ARGS%
 if defined HAS_NV (
-    echo [2/4] 检测到 NVIDIA 显卡，安装 PyTorch CUDA 版，约 2.5GB，请耐心等待 ...
+    echo [2/4] 检测到 NVIDIA 显卡，安装 PyTorch CUDA 版，约 2.5GB。这一步只在第一次需要。
     "%VPY%" -m pip install "torch==2.9.1+cu126" "torchvision==0.24.1+cu126" %TORCH_ARGS%
 ) else (
     echo [2/4] 未检测到 NVIDIA 显卡，安装 PyTorch CPU 版。
@@ -92,9 +97,10 @@ if errorlevel 1 (
     exit /b 1
 )
 
+:deps
 rem ---------- 5. 安装其余依赖 ----------
 echo.
-echo [3/4] 安装其余依赖 ...
+echo [3/4] 检查其余依赖，已经装好的会直接跳过 ...
 "%VPY%" -m pip install -r backend\requirements.txt %PIP_ARGS%
 if errorlevel 1 (
     echo [错误] 依赖安装失败，请检查网络后重新运行本脚本。

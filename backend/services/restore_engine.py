@@ -326,6 +326,7 @@ class VideoRestoreEngine:
         temporal_stabilize: bool = True,
         text_enhance: bool = True,
         text_mask: np.ndarray | None = None,
+        restore_faces: bool = True,
     ) -> tuple[np.ndarray, int]:
         """
         对（已融合的）单帧执行完整修复，返回 (4 倍分辨率完整全图 BGR, 检测到的人脸数)。
@@ -344,15 +345,17 @@ class VideoRestoreEngine:
         # Step A: 全景背景超分（所有帧必做）
         bg_img, _ = self.bg_upsampler.enhance(img_bgr)
 
-        # Step B: 人脸检测
+        # Step B: 人脸检测。只补光时不修脸，避免把看不清的轮廓画成另一张脸。
         fh = self.face_helper
         fh.set_upscale_factor(scale)
         fh.clean_all()
-        fh.read_image(img_bgr)
-        num_det_faces = int(fh.get_face_landmarks_5(only_center_face=False, resize=640, eye_dist_threshold=5) or 0)
+        num_det_faces = 0
+        if restore_faces:
+            fh.read_image(img_bgr)
+            num_det_faces = int(fh.get_face_landmarks_5(only_center_face=False, resize=640, eye_dist_threshold=5) or 0)
 
         restored_img = bg_img
-        if num_det_faces > 0:
+        if restore_faces and num_det_faces > 0:
             if temporal_stabilize:
                 fh.all_landmarks_5 = self.face_smoother.smooth_landmarks(list(fh.all_landmarks_5))
             lm_used = [np.asarray(lm, dtype=np.float32).copy() for lm in fh.all_landmarks_5]
@@ -434,6 +437,7 @@ class VideoRestoreEngine:
         denoise_strength: float = DEFAULT_DENOISE_STRENGTH,
         temporal_stabilize: bool = True,
         text_enhance: bool = True,
+        restore_faces: bool = True,
         target_scale: float | None = None,
         overlay_mask: np.ndarray | None = None,
         stop_event: threading.Event | None = None,
@@ -545,6 +549,7 @@ class VideoRestoreEngine:
                 temporal_stabilize=temporal_stabilize,
                 text_enhance=text_enhance,
                 text_mask=text_mask,
+                restore_faces=restore_faces,
             )
             last_processed_pos = pos
 

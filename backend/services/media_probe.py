@@ -30,6 +30,23 @@ from backend.schemas import (
 CREATE_NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
 
+def _would_shrink(width: int, height: int, target_w: int, target_h: int) -> bool:
+    if width <= 0 or height <= 0:
+        return False
+    return min(target_w / width, target_h / height) < 1
+
+
+def _recommend_canvas(width: int, height: int) -> str:
+    """原片已经大于 1080 画布时，推荐一个不会把它压小的档位。"""
+    if not _would_shrink(width, height, 1920, 1080):
+        return "1080p_pad"
+    if not _would_shrink(width, height, 2560, 1440):
+        return "2k_pad"
+    if not _would_shrink(width, height, 3840, 2160):
+        return "4k_pad"
+    return "native_2x"
+
+
 def make_task_id(video_path: str) -> str:
     """根据规范化视频绝对路径 + 文件大小 + 修改时间生成稳定 task_id，天然绑定断点续跑。"""
     p = Path(video_path).resolve()
@@ -126,12 +143,17 @@ def find_existing_task(task_id: str) -> ExistingTaskSummary | None:
         return None
 
 
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
+
+
 def probe_video(video_path_raw: str) -> VideoProbeResponse:
     """执行 ffprobe 原片体检并生成推荐修复参数。"""
     cleaned = video_path_raw.strip().strip('"').strip("'")
     video_path = Path(cleaned)
     if not video_path.exists() or not video_path.is_file():
-        raise FileNotFoundError(f"找不到视频文件：{cleaned}")
+        raise FileNotFoundError(f"找不到文件：{cleaned}")
+    if video_path.suffix.lower() in IMAGE_EXTS:
+        return _probe_still(video_path)
 
     ffprobe_bin = resolve_binary(FFPROBE_EXE, "ffprobe")
     if not ffprobe_bin:
@@ -208,15 +230,22 @@ def probe_video(video_path_raw: str) -> VideoProbeResponse:
 
     tips: list[str] = []
     low_res = height <= 576
+    short_side = min(width, height)
+    output_mode = _recommend_canvas(width, height)
     if low_res:
-        tips.append(f"检测到 {width}×{height} 标清老视频，已推荐去压缩块 + 4 倍全景超分 + 人脸精细修复")
+        tips.append(f"检测到 {width}×{height} 标清老视频，已推荐去压缩块 + 按画布放大 + 人脸精细修复")
+    elif short_side > 1080:
+        tips.append(f"原片 {width}×{height} 已经超过 1080P。修脸默认 1.00，伤疤、痣和细纹会留下来")
     else:
         tips.append(f"原片分辨率为 {width}×{height}，将执行背景细节增强与人像清晰化")
 
-    if abs((width / max(height, 1)) - 16 / 9) > 0.08:
-        tips.append("画面非 16:9 宽屏，已默认开启「标准 1080P 等比缩放 + 自动补黑边」防止人物乐器拉伸变形")
-    else:
-        tips.append("画面符合 16:9 宽屏比例，可直接等比输出标准 1080P 高清成片")
+    canvas_tips = {
+        "1080p_pad": "已推荐标准 1080P。非 16:9 会等比补黑边，不拉伸",
+        "2k_pad": "原片已经大于 1080P，已推荐 2K。更大的原片不会被压小",
+        "4k_pad": "原片已经大于 2K，已推荐 4K。更大的原片不会被压小",
+        "native_2x": "原片已经大于 4K 画布，保持原尺寸，不再压小",
+    }
+    tips.append(canvas_tips[output_mode])
 
     if is_interlaced:
         tips.append("检测到老式隔行扫描信号，拆帧时将自动开启反交错消除横向拉丝")
@@ -225,11 +254,11 @@ def probe_video(video_path_raw: str) -> VideoProbeResponse:
 
     recommend = RecommendConfig(
         # 标清源人脸信息太少，适当降低保真度让 CodeFormer 补出更清楚的五官
-        fidelity_weight=0.70 if low_res else 0.80,
+        fidelity_weight=0.70 if low_res else (1.00 if short_side > 1080 else 0.80),
         deblock=height <= 720,
         fps_mode="keep",
         target_fps=fps,
-        output_mode="1080p_pad",
+        output_mode=output_mode,
         bg_tile=hw["recommended_tile"],
         output_dir=default_output_dir,
         summary_text="；".join(tips) + "。",
@@ -257,6 +286,83 @@ def probe_video(video_path_raw: str) -> VideoProbeResponse:
         total_frames=total_frames,
         has_audio=has_audio,
         audio_codec=audio_codec,
+        media_kind="video",
+        recommend=recommend,
+        existing_task_id=existing.task_id if existing else None,
+        existing_task=existing,
+    )
+
+
+def _probe_still(image_path: Path) -> VideoProbeResponse:
+    """照片没有帧率、时长和音轨。2K、4K 按长边，不放进 16:9 画布。"""
+    ffprobe_bin = resolve_binary(FFPROBE_EXE, "ffprobe")
+    if not ffprobe_bin:
+        raise RuntimeError("未找到 bin/ffprobe.exe，请先执行环境自检下载音视频组件。")
+    proc = subprocess.run(
+        [str(ffprobe_bin), "-v", "quiet", "-print_format", "json", "-show_streams", str(image_path)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        creationflags=CREATE_NO_WINDOW,
+        timeout=30,
+    )
+    if proc.returncode != 0 or not proc.stdout.strip():
+        raise RuntimeError(f"无法读取这张照片：{proc.stderr.strip()}")
+    info: dict[str, Any] = json.loads(proc.stdout)
+    stream = next((item for item in info.get("streams", []) if int(item.get("width") or 0) > 0), None)
+    if not stream:
+        raise RuntimeError("这张照片没有可用的画面尺寸。")
+    width = int(stream["width"])
+    height = int(stream["height"])
+    long_edge = max(width, height)
+    short_side = min(width, height)
+    if long_edge >= 3840:
+        output_mode = "native_2x"
+        canvas_tip = "原片长边已经达到 4K，保持原尺寸，不压小"
+    elif long_edge >= 2560:
+        output_mode = "4k_pad"
+        canvas_tip = "长边还不到 4K，已推荐把长边放到 3840。已经更大的照片不会被压小"
+    elif short_side > 1080:
+        output_mode = "2k_pad"
+        canvas_tip = "原片已经超过 1080P，已推荐把长边放到 2560。不放进 16:9 画布"
+    else:
+        output_mode = "1080p_pad"
+        canvas_tip = "照片默认保持原尺寸。需要更大时再选 2K 或 4K 长边，不会拉成宽屏"
+    fidelity = 1.0 if short_side > 1080 else 0.8
+    tips = [f"检测到照片 {width}×{height}。不去隔行，不处理帧率和声音", canvas_tip]
+    if short_side > 1080:
+        tips.append("照片已经超过 1080P。修脸默认 1.00，伤疤、痣和细纹会留下来")
+    hw = detect_hardware_profile()
+    recommend = RecommendConfig(
+        fidelity_weight=fidelity,
+        deblock=False,
+        fps_mode="keep",
+        target_fps=1,
+        output_mode=output_mode,
+        bg_tile=hw["recommended_tile"],
+        output_dir=str(image_path.parent / "restored_output"),
+        summary_text="；".join(tips) + "。",
+        estimated_temp_gb=0.2,
+    )
+    task_id = make_task_id(str(image_path))
+    existing = find_existing_task(task_id)
+    return VideoProbeResponse(
+        video_path=str(image_path.resolve()),
+        file_name=image_path.name,
+        file_size_mb=round(image_path.stat().st_size / 1048576, 2),
+        width=width,
+        height=height,
+        aspect_ratio=_format_aspect(width, height),
+        fps=0,
+        fps_expr="",
+        is_vfr=False,
+        is_interlaced=False,
+        duration=0,
+        duration_text="照片",
+        total_frames=1,
+        has_audio=False,
+        media_kind="photo",
         recommend=recommend,
         existing_task_id=existing.task_id if existing else None,
         existing_task=existing,

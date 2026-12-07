@@ -92,12 +92,24 @@ def extract_audio(video_path: Path, audio_out: Path, log_cb: Callable[[str], Non
     return True
 
 
+FILL_CURVE = "curves=all='0/0 0.06/0.18 0.16/0.36 0.32/0.50 0.55/0.68 0.78/0.84 1/1'"
+
+
+def fill_filters(kind: str, fill: str) -> list[str]:
+    """只抬暗部。照片没有相邻帧，降噪不用时间维。"""
+    if fill not in {"lift", "lift_face"}:
+        return []
+    light = "hqdn3d=0.8:0.6:0:0" if kind == "photo" else "hqdn3d=1.5:1.2:2:1.5"
+    return [light, FILL_CURVE, light]
+
+
 def extract_frames(
     video_path: Path,
     frames_dir: Path,
     target_fps: float,
     expected_frames: int,
     is_interlaced: bool = False,
+    fill: str = "off",
     stop_event: threading.Event | None = None,
     progress_cb: Callable[[int, int], None] | None = None,
     log_cb: Callable[[str], None] | None = None,
@@ -113,6 +125,7 @@ def extract_frames(
     vf_parts: list[str] = []
     if is_interlaced:
         vf_parts.append("yadif=0:-1:0")
+    vf_parts.extend(fill_filters("video", fill))
     vf_parts.append(f"fps={target_fps:.6f}")
     vf_filter = ",".join(vf_parts)
 
@@ -139,7 +152,8 @@ def extract_frames(
 
     if log_cb:
         deint_msg = " + 自动反交错去拉丝" if is_interlaced else ""
-        log_cb(f"开始无损拆帧（目标帧率 {target_fps} fps{deint_msg}）...")
+        fill_msg = " + 夜间补光" if fill in {"lift", "lift_face"} else ""
+        log_cb(f"开始无损拆帧（目标帧率 {target_fps} fps{deint_msg}{fill_msg}）...")
 
     proc = subprocess.Popen(
         cmd,
@@ -181,6 +195,43 @@ def extract_frames(
     if log_cb:
         log_cb(f"无损拆帧完成，共生成 {len(png_files)} 帧 PNG 图像。")
     return len(png_files)
+
+
+def extract_still(
+    image_path: Path,
+    frames_dir: Path,
+    fill: str = "off",
+    log_cb: Callable[[str], None] | None = None,
+) -> int:
+    """照片只出一帧。不去隔行，不抽音轨。补光用固定曲线，不重画人物。"""
+    ffmpeg = _get_ffmpeg()
+    frames_dir.mkdir(parents=True, exist_ok=True)
+    for old in frames_dir.glob("*.png"):
+        old.unlink()
+    vf_parts = fill_filters("photo", fill)
+    vf_parts.append("scale=trunc(iw/2)*2:trunc(ih/2)*2:flags=lanczos")
+    out_file = frames_dir / "000001.png"
+    cmd = [
+        str(ffmpeg),
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        str(image_path),
+        "-vf",
+        ",".join(vf_parts),
+        "-frames:v",
+        "1",
+        str(out_file),
+    ]
+    if log_cb:
+        extra = "，并按固定曲线只抬暗部" if fill in {"lift", "lift_face"} else ""
+        log_cb(f"这是照片，不去隔行，不抽音轨{extra}。")
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=CREATE_NO_WINDOW)
+    if proc.returncode != 0 or not out_file.is_file():
+        raise RuntimeError(f"照片读取失败：{(proc.stderr or '').strip()}")
+    return 1
 
 
 def deblock_frames(
@@ -263,6 +314,17 @@ def deblock_frames(
     return out_dir
 
 
+def _png_size(path: Path) -> tuple[int, int]:
+    try:
+        with path.open("rb") as handle:
+            handle.seek(16)
+            width = int.from_bytes(handle.read(4), "big")
+            height = int.from_bytes(handle.read(4), "big")
+        return width, height
+    except OSError:
+        return 0, 0
+
+
 def compose_video(
     final_results_dir: Path,
     audio_path: Path | None,
@@ -290,15 +352,27 @@ def compose_video(
     if tmp_mp4.exists():
         tmp_mp4.unlink()
 
-    if output_mode == "1080p_pad":
-        vf_chain = (
-            "scale=1920:1080:force_original_aspect_ratio=decrease:flags=lanczos,"
-            "pad=1920:1080:(ow-iw)/2:(oh-ih)/2:black,"
-            "setsar=1"
-        )
-        mode_desc = "标准 1080P 等比缩放 + 自动补黑边"
+    canvas = {
+        "1080p_pad": (1920, 1080, "标准 1080P"),
+        "2k_pad": (2560, 1440, "标准 2K"),
+        "4k_pad": (3840, 2160, "标准 4K"),
+    }
+    even = "scale=trunc(iw/2)*2:trunc(ih/2)*2:flags=lanczos,setsar=1"
+    if output_mode in canvas:
+        width, height, label = canvas[output_mode]
+        frame_w, frame_h = _png_size(frames[0])
+        if frame_w > 0 and frame_h > 0 and min(width / frame_w, height / frame_h) < 1:
+            vf_chain = even
+            mode_desc = f"原片已经大于 {label}，保持原尺寸，不压小"
+        else:
+            vf_chain = (
+                f"scale={width}:{height}:force_original_aspect_ratio=decrease:flags=lanczos,"
+                f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black,"
+                "setsar=1"
+            )
+            mode_desc = f"{label} 等比放进 {width}×{height}，不足处补黑边"
     else:
-        vf_chain = "scale=trunc(iw/2)*2:trunc(ih/2)*2:flags=lanczos,setsar=1"
+        vf_chain = even
         mode_desc = "原比例 2 倍超分直出"
 
     use_audio = audio_path is not None and audio_path.exists() and audio_path.stat().st_size > 0

@@ -29,6 +29,7 @@
         },
 
         // 输入与体检状态
+        mediaKind: "video",
         videoPath: "",
         outputDir: "",
         probing: false,
@@ -47,6 +48,7 @@
           temporal_stabilize: true,
           text_enhance: true,
           deblock: true,
+          fill: "off",
           remove_overlay: true,
           overlay_box_text: "",
           resume: true,
@@ -178,6 +180,34 @@
         }
       },
 
+      setMediaKind(kind) {
+        if (this.mediaKind === kind) return;
+        this.mediaKind = kind;
+        this.videoPath = "";
+        this.probeData = null;
+        this.probeError = "";
+      },
+
+      async browsePhoto() {
+        if (!this.backendOnline) {
+          await this.checkSystem();
+          if (!this.backendOnline) {
+            alert("后端服务尚未启动，请先运行项目根目录下的 start_server.bat！");
+            return;
+          }
+        }
+        try {
+          const res = await this.apiFetch("/api/system/select_photo", { method: "POST" });
+          if (res.selected && res.path) {
+            this.mediaKind = "photo";
+            this.videoPath = res.path;
+            await this.probeSelectedVideo();
+          }
+        } catch (err) {
+          alert("打开照片选择框失败：" + err.message);
+        }
+      },
+
       async browseVideo() {
         if (!this.backendOnline) {
           await this.checkSystem();
@@ -226,6 +256,9 @@
             body: JSON.stringify({ video_path: cleaned }),
           });
           this.probeData = info;
+          if (info.media_kind === "photo" || info.media_kind === "video") {
+            this.mediaKind = info.media_kind;
+          }
 
           // 自动填充傻瓜推荐参数
           this.outputDir = info.recommend.output_dir;
@@ -285,7 +318,7 @@
 
       async startTask() {
         if (!this.videoPath.trim()) {
-          alert("请先选择或粘贴待修复的旧录像路径！");
+          alert(this.mediaKind === "photo" ? "请先选择或粘贴待修复的照片路径！" : "请先选择或粘贴待修复的旧录像路径！");
           return;
         }
         this.startingTask = true;
@@ -307,6 +340,7 @@
             temporal_stabilize: Boolean(this.form.temporal_stabilize),
             text_enhance: Boolean(this.form.text_enhance),
             deblock: Boolean(this.form.deblock),
+            fill: this.form.fill || "off",
             remove_overlay: Boolean(this.form.remove_overlay),
             overlay_box: (() => {
               const p = String(this.form.overlay_box_text || "")
