@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+.venv/
+venv/
+venv-infer/
+third_party/
+models/*.pth
+models/*.part
+*.part
+build/
+dist/
+*.spec
+.idea/
+.vscode/
