@@ -3,7 +3,8 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>旧录像清晰化修复工作台</title>
+    <title>溯影</title>
+    <link rel="icon" type="image/svg+xml" href="logo.svg" />
     <link rel="stylesheet" href="css/style.css" />
     <script src="js/v3.2.8/vue.global.prod.js" type="text/javascript" charset="utf-8"></script>
   </head>
@@ -12,9 +13,9 @@
       <!-- 1. 顶部硬件与模型状态栏 -->
       <header class="topbar">
         <div class="brand-area">
-          <div class="brand-icon">修</div>
+          <img class="brand-icon" src="logo.svg" alt="溯影" />
           <div class="brand-title">
-            <h1>旧录像清晰化修复工具</h1>
+            <h1>溯影</h1>
             <p>防黑底单人头 · 原声无损同步 · 1080P 等比防变形 · 断电帧级续跑</p>
           </div>
         </div>
@@ -435,7 +436,7 @@
                     <span class="rec-tag">{{ form.remove_overlay ? '已开启' : '已关闭' }}</span>
                   </div>
                   <div class="radio-card-desc">
-                    自动识别画面顶部位置固定的台标、出版社字样并抹掉（如左上角"湖南文艺出版社"）。底部字幕不受影响。
+                    自动识别画面顶部位置固定的台标、出版社字样并抹掉。底部字幕不受影响。
                   </div>
                 </div>
                 <div class="radio-card" style="cursor: default">
@@ -516,7 +517,6 @@
 
             <div class="forensic-note">
               这个模式不做 AI 修脸和超分。人脸检测只用来找位置，不改像素，也不做身份比对。原片裁剪单独保存，查看图只供人眼辨认。
-              结果只能作为线索，正式辨认请交由公安机关或司法鉴定机构。
             </div>
 
             <div class="preset-row" style="margin: 14px 0 12px">
@@ -743,11 +743,43 @@
               <div class="fz-grid">
                 <div class="fz-card" v-for="r in fzJob.results" :key="r.rank" :class="{ active: fzSelected && fzSelected.rank === r.rank }" @click="fzSelected = r">
                   <div class="fz-imgs">
-                    <img class="fz-raw" :src="apiBase + r.raw_url" alt="原片裁剪" />
-                    <img :src="apiBase + r.view_url" alt="查看图" />
+                    <img class="fz-raw fz-zoomable" :src="apiBase + r.raw_url" alt="原片裁剪" title="点击放大预览" @click.stop="openPreview(r)" />
+                    <img class="fz-zoomable" :src="apiBase + r.view_url" alt="查看图" title="点击放大预览" @click.stop="openPreview(r)" />
                   </div>
                   <div class="fz-meta">#{{ r.rank }} {{ r.time }} · 人 {{ r.track }} · {{ r.score }} 分 · {{ r.face_px }}px</div>
                   <div class="fz-notes" v-if="r.notes">{{ r.notes }}</div>
+                </div>
+              </div>
+
+              <!-- 点缩略图放大预览：左右键切换，Esc 关闭 -->
+              <div class="fz-lightbox" v-if="fzPreview" @click.self="closePreview">
+                <div class="fz-lb-panel">
+                  <div class="fz-lb-head">
+                    <span>#{{ fzPreview.rank }} · {{ fzPreview.time }} · 帧 {{ fzPreview.frame }} · 人 {{ fzPreview.track }} · {{ fzPreview.face_px }}px</span>
+                    <button class="btn btn-secondary" @click="closePreview">关闭（Esc）</button>
+                  </div>
+                  <div class="fz-lb-body">
+                    <button class="fz-lb-nav" @click="stepPreview(-1)" :disabled="previewIndex() <= 0" title="上一张（←）">‹</button>
+                    <div class="fz-lb-imgs">
+                      <figure>
+                        <div class="fz-lb-box"><img class="fz-raw" :src="apiBase + fzPreview.raw_url" alt="原片裁剪" /></div>
+                        <figcaption>原片裁剪（像素未改动，仅放大显示）</figcaption>
+                      </figure>
+                      <figure>
+                        <div class="fz-lb-box"><img :src="apiBase + fzPreview.view_url" alt="查看图" /></div>
+                        <figcaption>查看图（放大 + 增强，仅供人眼看）</figcaption>
+                      </figure>
+                      <figure class="fz-lb-frame">
+                        <div class="fz-frame-inner">
+                          <img :src="apiBase + fzPreview.frame_url" alt="原帧" />
+                          <div class="region-box" :style="boxStyle(fzPreview.crop_box, fzPreview.frame_size[0], fzPreview.frame_size[1])"></div>
+                        </div>
+                        <figcaption>原帧（黄框为裁剪范围）</figcaption>
+                      </figure>
+                    </div>
+                    <button class="fz-lb-nav" @click="stepPreview(1)" :disabled="previewIndex() >= fzJob.results.length - 1" title="下一张（→）">›</button>
+                  </div>
+                  <div class="fz-notes" v-if="fzPreview.notes">{{ fzPreview.notes }}</div>
                 </div>
               </div>
             </template>
@@ -825,7 +857,7 @@
             </div>
             <div class="preview-viewport">
               <template v-if="activePreviewSrc">
-                <img :src="activePreviewSrc" alt="最新修复全图预览" />
+                <img class="fz-zoomable" :src="activePreviewSrc" alt="最新修复全图预览" title="点击放大预览" @click="imgPreviewOpen = true" />
                 <div class="preview-overlay-tag">
                   {{ holdingCompareOriginal ? '【原片未修复画面】松开恢复修复图' : '【修复后完整全图】背景+人物已融合' }}
                 </div>
@@ -843,6 +875,31 @@
               <div class="preview-empty" v-else>
                 启动修复后，这里会显示最新修好的完整画面。<br />
                 可以确认背景、人物和五官在同一张图里，不是只剩一张脸。
+              </div>
+            </div>
+
+            <!-- 点预览图放大：和监控提取的缩略图预览一致，Esc 关闭 -->
+            <div class="fz-lightbox" v-if="imgPreviewOpen && activePreviewSrc" @click.self="imgPreviewOpen = false">
+              <div class="fz-lb-panel">
+                <div class="fz-lb-head">
+                  <span>最新修复全图预览{{ task && task.preview_frame ? '（第 ' + task.preview_frame + ' 帧）' : '' }}　按住下方按钮可对比原片</span>
+                  <button class="btn btn-secondary" @click="imgPreviewOpen = false">关闭（Esc）</button>
+                </div>
+                <div class="fz-lb-solo">
+                  <img :src="activePreviewSrc" alt="最新修复全图预览（放大）" />
+                </div>
+                <div class="fz-lb-actions">
+                  <button
+                    class="btn btn-secondary"
+                    @mousedown="holdingCompareOriginal = true"
+                    @mouseup="holdingCompareOriginal = false"
+                    @mouseleave="holdingCompareOriginal = false"
+                    @touchstart.prevent="holdingCompareOriginal = true"
+                    @touchend.prevent="holdingCompareOriginal = false"
+                  >
+                    按住对比原片
+                  </button>
+                </div>
               </div>
             </div>
 

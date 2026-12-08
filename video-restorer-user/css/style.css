@@ -70,12 +70,9 @@ body {
   width: 40px;
   height: 40px;
   border-radius: 10px;
-  background: linear-gradient(135deg, #2563eb, #0ea5e9);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-weight: 800;
-  font-size: 16px;
+  display: block;
+  flex-shrink: 0;
+  box-shadow: 0 4px 14px rgba(8, 145, 178, 0.35);
   color: #fff;
   letter-spacing: 0.5px;
 }
@@ -839,6 +836,153 @@ body {
 
 .fz-raw {
   image-rendering: pixelated;
+}
+
+.fz-zoomable {
+  cursor: zoom-in;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+
+.fz-zoomable:hover {
+  box-shadow: 0 0 0 2px #facc15;
+}
+
+/* 缩略图放大预览 */
+.fz-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: rgba(2, 6, 14, 0.82);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.fz-lb-panel {
+  background: var(--bg-card, #0f1520);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 14px 16px;
+  width: min(1100px, 96vw);
+  max-height: 92vh;
+  overflow: auto;
+  box-shadow: var(--shadow);
+}
+
+.fz-lb-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+  color: #cbd5e1;
+  margin-bottom: 10px;
+}
+
+.fz-lb-body {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.fz-lb-nav {
+  flex: 0 0 auto;
+  width: 40px;
+  height: 80px;
+  font-size: 28px;
+  line-height: 1;
+  color: #e2e8f0;
+  background: #1e2938;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.fz-lb-nav:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.fz-lb-imgs {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr 1.2fr;
+  gap: 10px;
+  align-items: start;
+}
+
+.fz-lb-imgs figure {
+  margin: 0;
+  min-width: 0;
+}
+
+.fz-lb-box {
+  background: #000;
+  border-radius: 6px;
+  height: 320px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.fz-lb-box img {
+  /* object-fit 会把小图等比放大到盒子里，比 max-width 更适合小尺寸裁剪 */
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.fz-lb-box img.fz-raw {
+  /* 原片裁剪很小，放大时保持像素块清楚，不做平滑 */
+  image-rendering: pixelated;
+}
+
+.fz-lb-solo {
+  background: #000;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px;
+}
+
+.fz-lb-solo img {
+  display: block;
+  max-width: 100%;
+  max-height: 78vh;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+}
+
+.fz-lb-actions {
+  display: flex;
+  justify-content: center;
+  margin-top: 10px;
+}
+
+.fz-lb-imgs figcaption {
+  font-size: 12px;
+  color: #94a3b8;
+  margin-top: 6px;
+  line-height: 1.5;
+}
+
+.fz-lb-frame .fz-frame-inner {
+  max-height: 320px;
+  overflow: hidden;
+}
+
+@media (max-width: 760px) {
+  .fz-lb-imgs {
+    grid-template-columns: 1fr;
+  }
+  .fz-lb-nav {
+    height: 48px;
+  }
 }
 
 .fz-region-img {

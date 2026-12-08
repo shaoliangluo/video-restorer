@@ -91,6 +91,8 @@
         fzTimer: null,
         fzStarting: false,
         fzSelected: null,
+        fzPreview: null,
+        imgPreviewOpen: false,
       };
     },
 
@@ -153,6 +155,7 @@
       this.checkSystem();
       this.tryAttachRunningTask();
       this.tryAttachForensic();
+      window.addEventListener("keydown", this.onPreviewKey);
       // 若用户先打开 HBuilderX 页面再启动后端，自动每 4 秒探测重连
       this.reconnectTimer = setInterval(() => {
         if (!this.backendOnline && !this.checkingSystem) {
@@ -168,6 +171,7 @@
     beforeUnmount() {
       this.stopPolling();
       this.stopForensicPolling();
+      window.removeEventListener("keydown", this.onPreviewKey);
       if (this.reconnectTimer) {
         clearInterval(this.reconnectTimer);
       }
@@ -596,9 +600,40 @@
         }
       },
 
+      openPreview(r) {
+        this.fzPreview = r;
+      },
+
+      closePreview() {
+        this.fzPreview = null;
+      },
+
+      previewIndex() {
+        const list = (this.fzJob && this.fzJob.results) || [];
+        return this.fzPreview ? list.findIndex((x) => x.rank === this.fzPreview.rank) : -1;
+      },
+
+      stepPreview(delta) {
+        const list = (this.fzJob && this.fzJob.results) || [];
+        const next = list[this.previewIndex() + delta];
+        if (next) this.fzPreview = next;
+      },
+
+      onPreviewKey(e) {
+        if (this.imgPreviewOpen && e.key === "Escape") {
+          this.imgPreviewOpen = false;
+          return;
+        }
+        if (!this.fzPreview) return;
+        if (e.key === "Escape") this.closePreview();
+        else if (e.key === "ArrowLeft") this.stepPreview(-1);
+        else if (e.key === "ArrowRight") this.stepPreview(1);
+      },
+
       async startForensicFaces() {
         this.fzStarting = true;
         this.fzSelected = null;
+        this.fzPreview = null;
         try {
           const job = await this.apiFetch("/api/forensic/faces/start", {
             method: "POST",
