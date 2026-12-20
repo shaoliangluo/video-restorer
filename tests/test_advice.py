@@ -58,12 +58,14 @@ def test_tile_for_4gb_is_conservative():
     assert hardware.half is True
 
 
-def test_default_fidelity_is_natural():
-    assert fidelity_w(75) == 0.70
-    assert fidelity_w(0) == 0.25
-    assert fidelity_w(100) == 0.85
-    assert "自然" in fidelity_text(75, "video")
-    assert "锐化" in fidelity_text(0, "video")
+def test_default_fidelity_matches_the_web_scale():
+    assert fidelity_w(80) == 0.80
+    assert fidelity_w(0) == 0.50
+    assert fidelity_w(100) == 1.00
+    assert fidelity_w(65) == 0.65
+    assert "演出/家庭录像" in fidelity_text(80, "video")
+    assert "更锐利重绘" in fidelity_text(50, "video")
+    assert "伤疤" in fidelity_text(100, "photo")
 
 
 def test_interlaced_sd_plan_cleans_before_upscale_and_keeps_fps():
@@ -74,7 +76,7 @@ def test_interlaced_sd_plan_cleans_before_upscale_and_keeps_fps():
     assert "29.97" in text
     assert plan.image_framerate == "30000/1001"
     assert plan.upscale == 2
-    assert plan.fidelity_w == 0.70
+    assert plan.fidelity_w == 0.80
     assert plan.deinterlace is True
     assert plan.output_vf is None
     assert plan.preprocess[0].startswith("bwdif")
@@ -136,3 +138,36 @@ def test_unknown_scan_warns_instead_of_deinterlacing():
     plan = resolve(_video(interlaced=None), _gpu(), Choices())
     assert plan.deinterlace is False
     assert any("梳齿纹" in note for note in plan.notes)
+
+
+def test_source_larger_than_canvas_keeps_native_size():
+    plan = resolve(_video(width=1536, height=2048, interlaced=False), _gpu(), Choices(output_mode="fit1080"))
+    assert plan.upscale == 1
+    assert plan.output_mode == "keep"
+    assert plan.output_vf is None
+    assert "不压小" in "\n".join(plan.steps)
+    exact = resolve(_video(width=1920, height=1080, interlaced=False), _gpu(), Choices(output_mode="fit1080"))
+    assert exact.upscale == 1
+    assert exact.output_mode == "fit1080"
+    assert "pad=1920:1080" in exact.output_vf
+
+
+def test_sd_video_reaches_4k_with_two_passes():
+    plan = resolve(_video(), _gpu(), Choices(output_mode="fit4k"))
+    assert plan.upscale == 4
+    assert plan.output_mode == "fit4k"
+    assert "pad=3840:2160" in plan.output_vf
+    assert "连续做两次" in "\n".join(plan.steps)
+
+
+def test_hd_photo_uses_one_pass_toward_4k_and_warns_about_the_face():
+    photo = _photo(width=1536, height=2048)
+    plan = resolve(photo, _gpu(), Choices(output_mode="fit4k", fidelity=75))
+    assert plan.upscale == 2
+    assert plan.output_mode == "fit4k"
+    assert "2560" not in (plan.output_vf or "")
+    assert "3840" in plan.output_vf
+    assert any("1.00" in note for note in plan.notes)
+    kept = resolve(photo, _gpu(), Choices(output_mode="fit1080"))
+    assert kept.upscale == 1
+    assert kept.output_mode == "keep"

@@ -35,6 +35,7 @@ def inspect(
     models_message: str,
     models_ok: bool,
     codeformer_ok: bool,
+    infer_ok: bool = True,
     resume_done: int,
     resume_total: int,
     minterpolate_ok: bool,
@@ -74,10 +75,14 @@ def inspect(
     needs_model = plan.needs_model if plan is not None else True
     restore_faces = plan.restore_faces if plan is not None else True
     if needs_model and not codeformer_ok:
-        if restore_faces:
+        if models_ok:
+            checks.append(Check("block", "模型权重已经下好了。还不能开始，是因为修脸程序源码还没放进来。这些 .pth 不能代替 CodeFormer 源码，请把 third_party/CodeFormer 放到程序旁边。"))
+        elif restore_faces:
             checks.append(Check("block", "还没有修脸源码。运行 scripts/setup_infer.ps1 时会先试国内镜像。也可以让朋友把 third_party/CodeFormer 文件夹用网盘发过来。商用分发前需要 S-Lab 许可。"))
         else:
             checks.append(Check("block", "还没有放大所需的源码。运行 scripts/setup_infer.ps1 时会先试国内镜像。也可以让朋友把 third_party/CodeFormer 文件夹用网盘发过来。"))
+    elif needs_model and not infer_ok:
+        checks.append(Check("block", "修脸源码已经在程序旁边。还不能开始，是因为没有单独的推理环境。桌面程序自己不能加载这些模型，需要旁边的 venv-infer。"))
     if needs_model and not models_ok:
         checks.append(Check("block", models_message or "还没有模型文件。点「下载模型」，打不开 GitHub 时会改走国内镜像。"))
     if resume_done > 0 and resume_total > 0 and resume_done < resume_total:

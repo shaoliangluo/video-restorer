@@ -1,4 +1,4 @@
-﻿# 建立 Python 3.10 推理环境。界面本身继续用系统 Python。
+# 建立 Python 3.10 推理环境。界面本身继续用系统 Python。
 # GitHub 在国内时通时断，所以源码先试镜像，最后才试官网。
 $ErrorActionPreference = "Stop"
 Set-Location (Split-Path -Parent $PSScriptRoot)
@@ -23,6 +23,7 @@ function Get-CodeFormer {
         if ($LASTEXITCODE -eq 0 -and (Test-Path "$dest\basicsr")) { return }
     }
     $zips = @(
+        "https://ghproxy.net/https://github.com/sczhou/CodeFormer/archive/refs/heads/master.zip",
         "https://gh-proxy.com/https://codeload.github.com/sczhou/CodeFormer/zip/refs/heads/master",
         "https://codeload.github.com/sczhou/CodeFormer/zip/refs/heads/master"
     )

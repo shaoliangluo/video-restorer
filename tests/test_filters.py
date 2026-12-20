@@ -92,6 +92,21 @@ def test_missing_curves_blocks_fill():
     assert "curves=" not in (prep.chain() or "")
 
 
+def test_2k_and_4k_canvas_keep_aspect_and_pad():
+    two_k = output_filters("video", "follow", "fit2k")
+    four_k = output_filters("video", "follow", "fit4k")
+    assert two_k is not None and "pad=2560:1440" in two_k
+    assert four_k is not None and "pad=3840:2160" in four_k
+    assert "force_original_aspect_ratio=decrease" in two_k
+
+
+def test_photo_long_edge_targets_do_not_pad():
+    chain = output_filters("photo", "follow", "fit4k")
+    assert chain is not None
+    assert "3840" in chain
+    assert "pad=" not in chain
+
+
 def test_photo_long_edge_cap_does_not_upscale():
     chain = output_filters("photo", "follow", "fit2048")
     assert chain is not None

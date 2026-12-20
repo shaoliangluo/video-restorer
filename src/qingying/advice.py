@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from qingying.filters import build_preprocess, output_filters, should_deinterlace
+from qingying.filters import CANVAS, PHOTO_LONG_EDGE, build_preprocess, output_filters, should_deinterlace, would_shrink
 from qingying.hardware import Hardware
 from qingying.media import MediaInfo, definition_label, format_duration, format_fps
 
@@ -14,7 +14,7 @@ class Choices:
     fps_mode: str = "follow"
     upscale_mode: str = "recommend"
     output_mode: str = "keep"
-    fidelity: int = 75
+    fidelity: int = 80
     fill: str = "off"
 
 
@@ -44,18 +44,24 @@ class Plan:
 
 
 def fidelity_w(slider: int) -> float:
-    clamped = min(100, max(0, int(slider)))
-    return round(0.25 + 0.60 * (clamped / 100), 2)
+    """滑杆 50–100 对应权重 0.50–1.00，每档 0.05，和网页工作台同一套。"""
+    clamped = min(100, max(50, int(slider)))
+    snapped = 50 + round((clamped - 50) / 5) * 5
+    return round(min(100, max(50, snapped)) / 100, 2)
 
 
 def fidelity_text(slider: int, kind: str) -> str:
     weight = fidelity_w(slider)
-    subject = "照片" if kind == "photo" else "老录像和乐器演出"
-    if weight >= 0.62:
-        return f"偏自然还原。脸更接近原片，适合{subject}。清理之后再用这一档，比较不容易把噪点修成假皮肤。"
-    if weight <= 0.45:
-        return "偏锐化增强。细节更明显，过度时脸会发假、看着累。"
-    return "介于自然和锐化之间。老片子更适合把圆点留在偏自然一侧。"
+    if weight >= 1:
+        return "1.00 更忠于原貌。伤疤、痣和细纹会留下来，适合已经清楚的照片。"
+    if weight >= 0.90:
+        return "0.90 高度还原神态细节。脸更接近原片，小痕迹也不容易被抹掉。"
+    if weight >= 0.80:
+        subject = "照片" if kind == "photo" else "演出和家庭录像"
+        return f"0.80 演出/家庭录像推荐。适合{subject}。清理之后再用这一档。"
+    if weight <= 0.65:
+        return "0.65 更锐利重绘，适合极度模糊的小脸。清楚的五官、伤疤和细纹会被重画。"
+    return "介于锐利重绘和原貌之间。数值越高越像本人原貌。"
 
 
 def fill_help(mode: str, kind: str) -> str:
@@ -84,6 +90,60 @@ def cleanup_help(kind: str, level: str) -> str:
     }[level]
 
 
+def recommended_fidelity(media: MediaInfo) -> int:
+    """Clear pictures above 1080P stay closer to the original face."""
+    short_side = min(media.width, media.height)
+    if short_side > 1080:
+        return 100
+    return 80
+
+
+def upscale_factor(need: float) -> int:
+    # 2 倍模型。只差一点才到画布时，剩下的交给等比适配，避免先放到 4 倍再缩回 1080P。
+    if need <= 1:
+        return 1
+    if need <= 2.5:
+        return 2
+    return 4
+
+
+def effective_output(media: MediaInfo, upscale_mode: str, output_mode: str) -> tuple[int, str]:
+    """How many times to enlarge, and the canvas actually used.
+
+    A source that is already larger than the chosen canvas stays at its own size.
+    A smaller source is enlarged only enough to reach that canvas, at most 4x.
+    """
+    mode = output_mode
+    if media.kind == "photo" and mode == "fit1080":
+        mode = "keep"
+    if media.kind == "video" and mode == "fit2048":
+        mode = "keep"
+    if upscale_mode == "force2":
+        if media.kind == "video" and mode in CANVAS and would_shrink(media.width, media.height, mode):
+            return 2, "keep"
+        return 2, mode
+    if upscale_mode == "none":
+        if media.kind == "video" and mode in CANVAS and would_shrink(media.width, media.height, mode):
+            return 1, "keep"
+        if media.kind == "photo" and mode in PHOTO_LONG_EDGE:
+            if max(media.width, media.height) >= PHOTO_LONG_EDGE[mode]:
+                return 1, "keep"
+        return 1, mode
+    if media.kind == "video" and mode in CANVAS:
+        if would_shrink(media.width, media.height, mode):
+            return 1, "keep"
+        target_w, target_h = CANVAS[mode]
+        need = min(target_w / media.width, target_h / media.height)
+        return upscale_factor(need), mode
+    if media.kind == "photo" and mode in PHOTO_LONG_EDGE:
+        target = PHOTO_LONG_EDGE[mode]
+        long_edge = max(media.width, media.height)
+        if long_edge >= target:
+            return 1, "keep"
+        return upscale_factor(target / long_edge), mode
+    return recommend_upscale(media), mode
+
+
 def recommend_upscale(media: MediaInfo) -> int:
     short = min(media.width, media.height)
     long_edge = max(media.width, media.height)
@@ -109,14 +169,7 @@ def resolve(
     prep = build_preprocess(media.kind, do_deint, choices.cleanup, available, fill)
     weight = fidelity_w(choices.fidelity)
     label = "偏自然还原" if weight >= 0.62 else "偏锐化增强" if weight <= 0.45 else "介于自然和锐化之间"
-    upscale = 1 if choices.upscale_mode == "none" else recommend_upscale(media)
-    if choices.upscale_mode == "force2":
-        upscale = 2
-    output_mode = choices.output_mode
-    if media.kind == "photo" and output_mode == "fit1080":
-        output_mode = "keep"
-    if media.kind == "video" and output_mode == "fit2048":
-        output_mode = "keep"
+    upscale, output_mode = effective_output(media, choices.upscale_mode, choices.output_mode)
     vf = output_filters(media.kind, choices.fps_mode, output_mode)
     if media.kind == "video":
         framerate = media.fps_expr or "25"
@@ -217,12 +270,13 @@ def _steps(media, choices, do_deint, weight, label, upscale, output_mode, fill, 
                 extra = "这一步放在补光和修脸之后。放大不会补出纯黑里没有的五官。"
         else:
             extra = "放大的是补光后的画面，不会凭空补出五官。"
-        steps.append(f"再放大 {upscale} 倍，大约到 {out_w}×{out_h}。{extra}")
+        how = "用 2 倍模型连续做两次" if upscale >= 4 else "用 2 倍模型做一次"
+        steps.append(f"再放大 {upscale} 倍，大约到 {out_w}×{out_h}。{how}。{extra}")
     elif restore_faces:
         steps.append("不放大。背景保持清理后的样子，只重绘人脸。")
     else:
         steps.append("不放大。成品就是补光并清理后的画面，人物轮廓保持原样。")
-    steps.append(_finish_step(media, choices.fps_mode, output_mode, upscale))
+    steps.append(_finish_step(media, choices.fps_mode, output_mode, upscale, choices.output_mode))
     return steps
 
 
@@ -257,8 +311,14 @@ def _clean_step(media: MediaInfo, cleanup: str, do_deint: bool, filling: bool) -
     return "".join(parts)
 
 
-def _finish_step(media: MediaInfo, fps_mode: str, output_mode: str, upscale: int) -> str:
+def _finish_step(media: MediaInfo, fps_mode: str, output_mode: str, upscale: int, asked: str = "") -> str:
     if media.kind == "photo":
+        if asked != output_mode and asked in PHOTO_LONG_EDGE:
+            return "原片长边已经达到所选档位，按原尺寸保存，不压小，也不拉伸。"
+        if output_mode == "fit2k":
+            return "长边放到 2560，比例不变，不拉伸。"
+        if output_mode == "fit4k":
+            return "长边放到 3840，比例不变，不拉伸。"
         if output_mode == "fit2048":
             return "保存时如果长边超过 2048，就等比缩小，不拉伸。小于 2048 的保持原样。"
         return "按修复后的尺寸保存，不放进固定画布，也不拉伸。"
@@ -267,9 +327,12 @@ def _finish_step(media: MediaInfo, fps_mode: str, output_mode: str, upscale: int
         rate = f"先按原片 {fps} fps 读取每一帧，再在相邻帧之间补到 60fps。时长不变，声音仍按原片对齐。"
     else:
         rate = f"按原片 {fps} fps 合成，不补帧。这是最不容易音画错位的做法。"
-    if output_mode == "fit1080":
+    if asked != output_mode and asked in CANVAS:
+        canvas = "原片已经大于所选画布，保持原尺寸，不压小，也不拉伸。"
+    elif output_mode in CANVAS:
+        width, height = CANVAS[output_mode]
         fit = _bars(media.width * upscale, media.height * upscale)
-        canvas = f"然后放进 1920×1080，{fit}。这一步只是适配画布，不是第二次 AI 放大。"
+        canvas = f"然后放进 {width}×{height}，{fit}。这一步只是适配画布，不是第二次 AI 放大。"
     else:
         canvas = "保留放大后的尺寸和比例，不拉成 16:9。"
     return rate + canvas
@@ -320,8 +383,19 @@ def _notes(media, hardware, choices, do_deint, upscale, output_mode, missing, fi
         and long_edge * upscale > 2048
     ):
         notes.append("放大之后长边会超过 2048，保存时又会缩小。若只想要较小的成片，可以改成不放大。")
+    short_side = min(media.width, media.height)
+    if short_side > 1080 and fidelity_w(choices.fidelity) < 1 and fill != "lift":
+        notes.append(
+            "原片已经超过 1080P。修脸低于 1.00 时，清楚的五官、伤疤和细纹会被重画。"
+            "这种片子建议把滑杆拨到最右边 1.00。"
+        )
+    if upscale >= 4:
+        notes.append("放到 4 倍时，2 倍模型会连续做两次。4GB 显卡会比较慢，请让这块任务单独占用显卡。")
     if upscale == 1 and output_mode == "fit1080":
         notes.append("没有做 AI 放大。放进 1080P 只是把画面放进画布并补黑边，清晰度不会因此提高。")
+    if upscale == 1 and output_mode in {"fit2k", "fit4k"} and media.kind == "video":
+        label = "2K" if output_mode == "fit2k" else "4K"
+        notes.append(f"没有做 AI 放大。放进 {label} 只是把画面放进画布并补黑边，清晰度不会因此提高。")
     if "deinterlace" in missing:
         notes.append("当前 FFmpeg 没有去隔行滤镜，梳齿纹还会留在画面里。")
     if "curves" in missing and fill != "off":

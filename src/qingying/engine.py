@@ -34,9 +34,16 @@ def infer_python() -> str:
     if env and Path(env).exists():
         return env
     bundled = app_root() / "venv-infer" / "Scripts" / "python.exe"
-    if bundled.exists():
+    if bundled.exists() or getattr(sys, "frozen", False):
         return str(bundled)
     return sys.executable
+
+
+def infer_ready() -> bool:
+    env = os.environ.get("QINGYING_PYTHON")
+    if env and Path(env).is_file():
+        return True
+    return (app_root() / "venv-infer" / "Scripts" / "python.exe").is_file()
 
 
 def locate_engine() -> EnginePaths:

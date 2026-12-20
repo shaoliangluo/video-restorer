@@ -51,6 +51,9 @@ def test_window_explains_cleanup_before_upscale(tmp_path):
     for button in window.fill_group.buttons():
         if button.property("value") == "off":
             button.setChecked(True)
+    for button in window.scale_group.buttons():
+        if button.property("value") == "recommend":
+            button.setChecked(True)
     window.refresh()
     text = window.summary_label.text()
     assert text.index("先清理") < text.index("修复人脸") < text.index("再放大")

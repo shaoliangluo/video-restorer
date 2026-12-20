@@ -109,14 +109,14 @@ class Restorer:
         for index, frame in enumerate(frames):
             dest = restored / frame.name
             if dest.is_file() and dest.stat().st_size > 0:
-                self._progress(index + 1, total, skipped=True)
+                self._progress(index + 1, total, skipped=True, restored=dest, source=frame)
                 continue
             image = _imread(frame)
             if image is None:
                 fallbacks += 1
                 shutil.copyfile(frame, dest)
                 emit({"event": "log", "message": f"读不到第 {index + 1} 帧，已用清理后的画面顶上。"})
-                self._progress(index + 1, total, skipped=False)
+                self._progress(index + 1, total, skipped=False, restored=dest, source=frame)
                 continue
             try:
                 result = self.restore(image)
@@ -127,7 +127,7 @@ class Restorer:
                 fallbacks += 1
                 shutil.copyfile(frame, dest)
                 emit({"event": "log", "message": f"第 {index + 1} 帧显存不足，这一帧保留清理后的画面。"})
-            self._progress(index + 1, total, skipped=False)
+            self._progress(index + 1, total, skipped=False, restored=dest, source=frame)
         if fallbacks == total:
             emit({"event": "error", "message": "每一帧都失败了，没有生成修复结果。"})
             return 1
@@ -175,6 +175,7 @@ class Restorer:
             helper.add_restored_face(restored.astype("uint8"))
         if not helper.cropped_faces:
             return image
+        helper.get_inverse_affine(None)
         try:
             return helper.paste_faces_to_input_image(upsample_img=None, draw_box=False)
         except Exception:
@@ -187,10 +188,22 @@ class Restorer:
     def _upscale(self, image):
         import torch
 
+        # x2plus 每次只做真正的 2 倍。4 倍是连续做两次，中间结果不拿插值冒充。
+        passes = 2 if self.upscale >= 4 else 1
+        result = image
+        for index in range(passes):
+            result = self._enhance_once(result)
+            if index + 1 < passes:
+                torch.cuda.empty_cache()
+        return result
+
+    def _enhance_once(self, image):
+        import torch
+
         last_error = None
         for attempt in range(3):
             try:
-                enhanced, _mode = self.upsampler.enhance(image, outscale=self.upscale)
+                enhanced, _mode = self.upsampler.enhance(image, outscale=2)
                 return enhanced
             except RuntimeError as exc:
                 last_error = exc
@@ -243,22 +256,24 @@ class Restorer:
             kwargs.pop("device", None)
             return FaceRestoreHelper(1, **kwargs)
 
-    def _progress(self, done: int, total: int, skipped: bool) -> None:
+    def _progress(self, done: int, total: int, skipped: bool, restored: Path | None = None, source: Path | None = None) -> None:
         vram_used, vram_total, ram_used, ram_total = (None, None, None, None)
         if done == 1 or done == total or done % 5 == 0:
             vram_used, vram_total, ram_used, ram_total = _sample_memory()
-        emit(
-            {
-                "event": "progress",
-                "frame": done,
-                "total": total,
-                "skipped": skipped,
-                "vram_used": vram_used,
-                "vram_total": vram_total,
-                "ram_used": ram_used,
-                "ram_total": ram_total,
-            }
-        )
+        payload = {
+            "event": "progress",
+            "frame": done,
+            "total": total,
+            "skipped": skipped,
+            "vram_used": vram_used,
+            "vram_total": vram_total,
+            "ram_used": ram_used,
+            "ram_total": ram_total,
+        }
+        if restored is not None and (done == 1 or done == total or done % 10 == 0):
+            payload["preview"] = str(restored)
+            payload["source"] = str(source) if source is not None else ""
+        emit(payload)
         if done == 1 or done == total or done % 30 == 0:
             emit({"event": "log", "message": f"已处理 {done}/{total} 帧。"})
 

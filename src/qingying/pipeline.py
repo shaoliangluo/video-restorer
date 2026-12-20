@@ -11,12 +11,25 @@ from qingying.advice import Choices, resolve
 from qingying.engine import EnginePaths, engine_status, locate_engine, python_env
 from qingying.hardware import Hardware
 from qingying.media import ffmpeg_filter_names, probe
-from qingying.paths import prepare_job_dir, safe_stem, unique_path
+from qingying.paths import app_root, prepare_job_dir, safe_stem, unique_path
 from qingying.worker import IMAGE_EXT
 
 
 class Cancelled(Exception):
     pass
+
+
+def _worker_script() -> Path:
+    """修脸用的是旁边的 Python，它读不到打包进 exe 里的脚本，所以必须用磁盘上的 worker.py。"""
+    candidates = [
+        Path(__file__).with_name("worker.py"),
+        app_root() / "worker.py",
+        app_root() / "_internal" / "qingying" / "worker.py",
+    ]
+    for path in candidates:
+        if path.is_file():
+            return path
+    return candidates[0]
 
 
 class Pipeline:
@@ -272,7 +285,7 @@ class Pipeline:
         job_path = self.work / "worker_job.json"
         job["restore_faces"] = plan.get("restore_faces", True)
         job_path.write_text(json.dumps(job, ensure_ascii=False), encoding="utf-8")
-        worker = Path(__file__).with_name("worker.py")
+        worker = _worker_script()
         command = [self.engine.python, "-u", str(worker), str(job_path)]
         if job["restore_faces"]:
             self._emit_log("第一次修脸可能要下载人脸检测模型，请保持联网。")
@@ -381,6 +394,8 @@ class Pipeline:
                             vram_total=event.get("vram_total"),
                             ram_used=event.get("ram_used"),
                             ram_total=event.get("ram_total"),
+                            preview=str(event.get("preview") or ""),
+                            source=str(event.get("source") or ""),
                         )
                     elif kind == "error":
                         raise RuntimeError(str(event.get("message") or "修脸失败"))
@@ -452,25 +467,38 @@ class Pipeline:
         if message:
             self.on_event({"type": "log", "message": message})
 
-    def _emit_progress(self, stage, done, total, vram_used=None, vram_total=None, ram_used=None, ram_total=None) -> None:
+    def _emit_progress(
+        self,
+        stage,
+        done,
+        total,
+        vram_used=None,
+        vram_total=None,
+        ram_used=None,
+        ram_total=None,
+        preview: str = "",
+        source: str = "",
+    ) -> None:
         elapsed = time.monotonic() - self._stage_started
         eta = None
         if total and done > 0 and done < total:
             eta = elapsed / done * (total - done)
-        self.on_event(
-            {
-                "type": "progress",
-                "stage": stage,
-                "done": done,
-                "total": total,
-                "elapsed": elapsed,
-                "eta": eta,
-                "vram_used": vram_used,
-                "vram_total": vram_total,
-                "ram_used": ram_used,
-                "ram_total": ram_total,
-            }
-        )
+        payload = {
+            "type": "progress",
+            "stage": stage,
+            "done": done,
+            "total": total,
+            "elapsed": elapsed,
+            "eta": eta,
+            "vram_used": vram_used,
+            "vram_total": vram_total,
+            "ram_used": ram_used,
+            "ram_total": ram_total,
+        }
+        if preview:
+            payload["preview"] = preview
+            payload["source"] = source
+        self.on_event(payload)
 
     def _check_stop(self) -> None:
         if self.stop.is_set():

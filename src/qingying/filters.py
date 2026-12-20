@@ -109,13 +109,46 @@ def _deinterlace_filter(available: set[str] | None) -> str | None:
     return None
 
 
+CANVAS = {
+    "fit1080": (1920, 1080),
+    "fit2k": (2560, 1440),
+    "fit4k": (3840, 2160),
+}
+PHOTO_LONG_EDGE = {
+    "fit2k": 2560,
+    "fit4k": 3840,
+}
+
+
+def canvas_size(mode: str) -> tuple[int, int] | None:
+    return CANVAS.get(mode)
+
+
+def would_shrink(width: int, height: int, mode: str) -> bool:
+    """True when fitting this picture into the canvas would make it smaller."""
+    size = canvas_size(mode)
+    if size is None or width <= 0 or height <= 0:
+        return False
+    target_w, target_h = size
+    return min(target_w / width, target_h / height) < 1
+
+
 def output_filters(kind: str, fps_mode: str, output_mode: str) -> str | None:
     parts: list[str] = []
     if kind == "video" and fps_mode == "interp60":
         parts.append("minterpolate=fps=60:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1")
-    if output_mode == "fit1080":
-        parts.append("scale=1920:1080:force_original_aspect_ratio=decrease:flags=lanczos")
-        parts.append("pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black")
+    if kind == "video" and output_mode in CANVAS:
+        width, height = CANVAS[output_mode]
+        parts.append(f"scale={width}:{height}:force_original_aspect_ratio=decrease:flags=lanczos")
+        parts.append(f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black")
+    elif kind == "photo" and output_mode in PHOTO_LONG_EDGE:
+        target = PHOTO_LONG_EDGE[output_mode]
+        parts.append(
+            "scale="
+            f"w='if(gte(iw\\,ih)\\,{target}\\,-2)'"
+            f":h='if(gte(iw\\,ih)\\,-2\\,{target})'"
+            ":flags=lanczos"
+        )
     elif output_mode == "fit2048":
         parts.append(
             "scale=w='if(gt(iw,ih),min(2048,iw),-2)'"

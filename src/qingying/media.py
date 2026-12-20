@@ -38,6 +38,28 @@ class MediaInfo:
     vfr: bool
 
 
+HIK_HINT = "这是海康的私有录像格式，软件不能直接读取（即使后缀是 .mpg 或 .avi，文件内容也是海康格式）。请先用海康 VSPlayer 的格式转换，把它转成 MP4 或 AVI，再放进来。"
+# 海康录像文件开头的标记。后缀被改成 .mpg 的文件也靠它认出来。
+HIK_MAGIC = (b"4HKH", b"IMKH", b"HKMI", b"HKH4")
+
+
+def is_hikvision(path: str) -> bool:
+    if Path(path).suffix.lower() == ".hik":
+        return True
+    try:
+        with open(path, "rb") as handle:
+            return handle.read(4) in HIK_MAGIC
+    except OSError:
+        return False
+
+
+def unsupported_hint(path: str) -> str | None:
+    """给读不了的专用录像格式一句明确的办法，而不是只说“不支持”。"""
+    if is_hikvision(path):
+        return HIK_HINT
+    return None
+
+
 def kind_of(path: str) -> str | None:
     suffix = Path(path).suffix.lower()
     if suffix in VIDEO_EXT:
